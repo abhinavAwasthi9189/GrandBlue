@@ -1,6 +1,6 @@
 const buckets = new Map();
 
-module.exports = function rateLimit({ max, windowMs, keyFn }) {
+module.exports = function rateLimit({ max, windowMs, keyFn, json }) {
   keyFn = keyFn || (req => req.ip);
   return (req, reply) => {
     const key = keyFn(req);
@@ -12,6 +12,7 @@ module.exports = function rateLimit({ max, windowMs, keyFn }) {
     }
     entry.count++;
     if (entry.count > max) {
+      if (json) return reply.code(429).send({ ok: false, error: 'Too many requests. Try again later.' });
       return reply.code(429).view('login', { error: 'Too many attempts. Try again later.' });
     }
     return true;

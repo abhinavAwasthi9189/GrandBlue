@@ -1,5 +1,44 @@
 # STATUS — Study session lifetime rework
 
+## Study step 1 — data model + goals/tasks API (2026-12-05)
+
+Step 1 of the Study tab. No UI yet: just the schema and the JSON API for goals and tasks.
+
+### Data model (`server/db.js`)
+- New tables: `goals`, `tasks`, `study_settings`, `study_runs` (all `CREATE TABLE IF NOT EXISTS`, so re-running is safe).
+- New columns on `sessions` (additive, nullable): `run_id`, `goal_id`, `task_id`, `kind`, `completed`. Added with `ALTER TABLE ... ADD COLUMN` inside `try/catch`, so an existing DB upgrades without data loss.
+- New indexes: `goals(user_id)`, `tasks(goal_id, position)`, `sessions(run_id)`, `study_runs(status, phase_ends_ms)`, and the unique partial index `study_runs(user_id) WHERE ended_at IS NULL` (one active run per user).
+- Goal status (`to_start` / `ongoing` / `finished`) is **derived from the tasks in SQL and never stored**. `task_count`, `done_count` and `focus_ms` are also computed per request.
+
+### API (`server/goals.js`, new)
+- `GET /api/goals?status=all|to_start|ongoing|finished|archived` — `all` means not archived, with finished goals last; `archived` is its own filter.
+- `POST /api/goals` — `{ title, tasks? }` (tasks is an optional list of strings, for the "New goal" sheet).
+- `GET /api/goals/:id` — goal plus its tasks in position order.
+- `PATCH /api/goals/:id` — `{ title? }` and/or `{ archived: true|false }`.
+- `DELETE /api/goals/:id` — deletes the goal; its tasks cascade, and its session rows keep their time (`goal_id` becomes NULL).
+- `POST /api/goals/:id/tasks`, `PATCH /api/tasks/:id` (`title`, `done`, `move: 'up'|'down'`), `DELETE /api/tasks/:id`.
+- `focus_ms` on a goal/task = the clamped sum of its `sessions` rows (open sessions count up to now). Pomodoro focus and marathon time both count.
+- Limits enforced server-side: 50 active goals per user, 100 tasks per goal, goal title ≤ 80 chars, task title ≤ 200 chars, empty/whitespace titles rejected.
+- Every query is filtered by `req.session.userId`; another user's id returns 404. Writes are rate-limited per user.
+
+### Other
+- `server/rateLimit.js` — added a `json` option so API routes answer `429 { ok: false }` instead of the HTML login page.
+- `server/index.js` — registers `goals.js`; **restored the CSRF origin/referer hook** that had been accidentally removed in commit `83b1f77` (it now also covers `PATCH`). This is what makes "CSRF rejection" real, and it fixes the CSRF cases in `scripts/security-test.js`.
+- `scripts/test-goals.js` (new) — 31 checks: status transitions, reordering, delete cascade, archive/unarchive, limits, `focus_ms`, cross-user 404s, CSRF, auth.
+
+### How to test by hand
+1. Restart the app: `sudo systemctl restart abs` (or `node server/index.js`).
+2. `node scripts/test-goals.js http://127.0.0.1:3000` — expect `31 passed, 0 failed`.
+3. `node scripts/security-test.js http://127.0.0.1:3000` — still `33 passed, 0 failed`.
+4. Manual: log in, then with a session cookie use the API, e.g.
+   - `curl -s -X POST localhost:3000/api/goals -H 'content-type: application/json' --data '{"title":"My goal","tasks":["a","b"]}'`
+   - `curl -s 'localhost:3000/api/goals?status=all'`
+   - Tick a task with `PATCH /api/tasks/:id` `{"done":true}` and watch the goal move to `ongoing` / `finished`.
+   - `PATCH /api/goals/:id` `{"archived":true}` and check `?status=archived`.
+
+### Note
+- The test inserts fake `sessions` rows directly into `data/abs.db` (via `better-sqlite3`) to prove `focus_ms`; there is no session API until Study step 3. It creates its own random test users/goals, so it does not touch real accounts.
+
 ## Changes
 
 ### Study session lifetime rework

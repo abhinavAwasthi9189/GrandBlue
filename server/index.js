@@ -23,6 +23,24 @@ const fastify = Fastify({
 fastify.register(require('@fastify/formbody'));
 fastify.register(require('@fastify/cookie'));
 
+// CSRF defence: reject state-changing requests that carry an Origin/Referer
+// for a different host. Requests with neither header (direct API clients) pass.
+fastify.addHook('onRequest', async (req, reply) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    const origin = req.headers.origin;
+    const referer = req.headers.referer;
+    if (origin || referer) {
+      const host = req.hostname;
+      if (origin && !origin.startsWith('https://' + host) && !origin.startsWith('http://' + host)) {
+        return reply.code(403).send({ ok: false });
+      }
+      if (referer && !referer.startsWith('https://' + host) && !referer.startsWith('http://' + host)) {
+        return reply.code(403).send({ ok: false });
+      }
+    }
+  }
+});
+
 
 
 fastify.register(require('@fastify/helmet'), {
@@ -95,6 +113,7 @@ fastify.decorate('db', require('./db'));
 fastify.register(require('./auth'));
 fastify.register(require('./groups'));
 fastify.register(require('./study'), { sessionStore, cookieSigner });
+fastify.register(require('./goals'));
 fastify.register(require('./history'));
 fastify.register(require('./push'));
 

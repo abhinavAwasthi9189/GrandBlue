@@ -92,6 +92,71 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_solved_problems_user_time ON solved_problems(user_id, solved_at_ms);
+
+  -- Study tab: goals, tasks, per-user Pomodoro settings and runs.
+  -- Status of a goal is derived from its tasks, never stored.
+  CREATE TABLE IF NOT EXISTS goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    archived_at INTEGER,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    done_at_ms INTEGER,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS study_settings (
+    user_id INTEGER PRIMARY KEY,
+    focus_min INTEGER NOT NULL DEFAULT 25,
+    short_break_min INTEGER NOT NULL DEFAULT 5,
+    long_break_min INTEGER NOT NULL DEFAULT 15,
+    sessions_total INTEGER NOT NULL DEFAULT 4,
+    sessions_per_long_break INTEGER NOT NULL DEFAULT 4,
+    mute_alerts INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS study_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    goal_id INTEGER,
+    task_id INTEGER,
+    mode TEXT NOT NULL CHECK(mode IN ('pomodoro', 'marathon')),
+    status TEXT NOT NULL CHECK(status IN ('ready', 'running', 'paused', 'waiting', 'ended')),
+    phase TEXT NOT NULL CHECK(phase IN ('focus', 'short_break', 'long_break')),
+    phase_index INTEGER NOT NULL DEFAULT 0,
+    phase_started_ms INTEGER,
+    phase_ends_ms INTEGER,
+    remaining_ms INTEGER,
+    focus_done INTEGER NOT NULL DEFAULT 0,
+    settings_json TEXT NOT NULL DEFAULT '',
+    skipped_json TEXT NOT NULL DEFAULT '',
+    notified_key TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    end_reason TEXT CHECK(end_reason IN ('goal_done', 'sessions_done', 'quit', 'idle', 'goal_removed')),
+    FOREIGN KEY (user_id) REFERENCES users(id),
+    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_goals_user ON goals(user_id);
+  CREATE INDEX IF NOT EXISTS idx_tasks_goal_pos ON tasks(goal_id, position);
+  CREATE INDEX IF NOT EXISTS idx_study_runs_status_phase_end ON study_runs(status, phase_ends_ms);
+  -- A user can have only one active (not ended) run at a time.
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_study_runs_active_user ON study_runs(user_id) WHERE ended_at IS NULL;
 `);
 
 // Migration: add avatar column for existing databases
@@ -109,5 +174,20 @@ for (const row of missingColors) {
   db.prepare('UPDATE memberships SET color_index = ? WHERE group_id = ? AND user_id = ?')
     .run(ci, row.group_id, row.user_id);
 }
+
+// Migration: add Study-tab columns to sessions (additive only, safe to re-run).
+// Each stretch of focus time becomes a row; goal_id/task_id/run_id are nullable
+// because old rows (and quick runs) have none.
+for (const col of [
+  'run_id INTEGER REFERENCES study_runs(id) ON DELETE SET NULL',
+  'goal_id INTEGER REFERENCES goals(id) ON DELETE SET NULL',
+  'task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL',
+  'kind TEXT',
+  'completed INTEGER',
+]) {
+  try { db.exec('ALTER TABLE sessions ADD COLUMN ' + col); } catch (e) {}
+}
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_run ON sessions(run_id)');
 
 module.exports = db;
