@@ -89,4 +89,4 @@ function weekTotalsForGroup(db, groupId, weekStart, weekEnd) {
   `).all(now, weekEnd, weekStart, weekEnd, weekStart, groupId);
 }
 
-module.exports = { getWeekStartIST, WEEK_MS, weekTotalForUser, getMemberState, isActiveMember, getActiveMembers, weekTotalsForGroup };
+module.exports = { getWeekStartIST, getDayStartIST, WEEK_MS, weekTotalForUser, getMemberState, isActiveMember, getActiveMembers, weekTotalsForGroup };

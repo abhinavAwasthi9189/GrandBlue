@@ -9,11 +9,14 @@
   <nav class="sidebar" id="sidebar">
     <div class="sidebar-header">GrandBlue</div>
     <div class="sidebar-nav">
-      <a href="/" class="<%= page === 'groups' ? 'active' : '' %>">
+      <a href="/groups" class="<%= page === 'groups' ? 'active' : '' %>">
         <span class="nav-icon">⊞</span> Groups
         <% if (typeof pendingInviteCount !== 'undefined' && pendingInviteCount > 0) { %>
           <span class="tab-badge" style="position:static;margin-left:auto"><%= pendingInviteCount %></span>
         <% } %>
+      </a>
+      <a href="/study" class="nav-study <%= page === 'study' ? 'active' : '' %>">
+        <span class="nav-icon">◈</span> Study
       </a>
       <a href="/you" class="<%= page === 'you' ? 'active' : '' %>">
         <span class="nav-icon">⊙</span> You
@@ -31,12 +34,16 @@
 
   <!-- Tab Bar (mobile) -->
   <nav class="tab-bar" id="tab-bar">
-    <a href="/" class="<%= page === 'groups' ? 'active' : '' %>">
+    <a href="/groups" class="<%= page === 'groups' ? 'active' : '' %>">
       <span class="tab-icon">⊞</span>
       <span class="tab-label">Groups</span>
       <% if (typeof pendingInviteCount !== 'undefined' && pendingInviteCount > 0) { %>
         <span class="tab-badge"><%= pendingInviteCount %></span>
       <% } %>
+    </a>
+    <a href="/study" class="tab-study <%= page === 'study' ? 'active' : '' %>">
+      <span class="tab-icon">◈</span>
+      <span class="tab-label">Study</span>
     </a>
     <a href="/you" class="<%= page === 'you' ? 'active' : '' %>">
       <span class="tab-icon">⊙</span>

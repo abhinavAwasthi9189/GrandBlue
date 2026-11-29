@@ -1,0 +1,475 @@
+<%
+// Format milliseconds as "1h 05m" / "12m" / "30s".
+function fmtDur(ms) {
+  ms = Math.max(0, ms);
+  var s = Math.floor(ms / 1000);
+  var h = Math.floor(s / 3600);
+  var m = Math.floor((s % 3600) / 60);
+  if (h > 0) return h + 'h ' + String(m).padStart(2, '0') + 'm';
+  if (m > 0) return m + 'm';
+  return s + 's';
+}
+var total = goal.tasks.length;
+var done = goal.tasks.filter(function(t) { return t.done_at_ms; }).length;
+var status = total === 0 ? 'to_start' : (done === total ? 'finished' : (done === 0 ? 'to_start' : 'ongoing'));
+var statusMeta = {
+  to_start: { label: 'To start', cls: 'chip' },
+  ongoing: { label: 'Ongoing', cls: 'chip chip-warning' },
+  finished: { label: '✓ Finished', cls: 'chip chip-success' },
+};
+var firstUnchecked = goal.tasks.filter(function(t) { return !t.done_at_ms; })[0];
+var percent = total > 0 ? Math.round(done / total * 100) : 0;
+%><!DOCTYPE html>
+<html lang="en">
+<head>
+<%- include('_layout', { title: goal.title, page: 'study', wide: true, pendingInviteCount: pendingInviteCount }) %>
+
+<div class="study-goal-page">
+  <div class="header-bar" style="margin-bottom:var(--space-md)">
+    <div style="display:flex;align-items:center;gap:var(--space-md);min-width:0">
+      <a href="/study" class="btn-back" style="font-size:1.2rem;text-decoration:none;color:var(--text-secondary)">←</a>
+      <h1 id="goal-title" style="font-size:var(--font-xl);font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer" title="Tap to rename"><%= goal.title %></h1>
+    </div>
+    <div class="header-actions">
+      <button class="btn-back" id="goal-menu-btn" type="button" style="font-size:1.2rem;background:none;border:none;color:var(--text-secondary);cursor:pointer" aria-label="Goal options">⋯</button>
+    </div>
+  </div>
+
+  <!-- Summary -->
+  <div class="goal-summary">
+    <span id="goal-status-chip" class="<%= statusMeta[status].cls %>"><%= statusMeta[status].label %></span>
+    <span id="goal-progress-text" style="font-size:var(--font-sm);color:var(--text-secondary)"><%= done %> of <%= total %> tasks</span>
+    <span id="goal-focus" class="focus"><%= fmtDur(goal.focus_ms) %></span>
+  </div>
+  <div class="progress-bar" style="margin-bottom:var(--space-lg)">
+    <div class="progress-bar-fill <%= status === 'finished' ? 'complete' : '' %>" id="goal-progress-fill" style="width:<%= percent %>%"></div>
+  </div>
+
+  <!-- Checklist -->
+  <div class="task-list" id="task-list">
+    <% if (total === 0) { %>
+      <div class="empty-tasks">No tasks yet. Add one below.</div>
+    <% } else { %>
+      <% goal.tasks.forEach(function(t) {
+        var isDone = !!t.done_at_ms;
+        var selected = firstUnchecked && firstUnchecked.id === t.id;
+      %>
+        <div class="task-row<%= isDone ? ' done' : '' %><%= selected ? ' selected' : '' %>" data-id="<%= t.id %>" data-done="<%= isDone ? '1' : '0' %>">
+          <button class="task-check" type="button" aria-pressed="<%= isDone %>" aria-label="<%= isDone ? 'Mark not done' : 'Mark done' %>">
+            <span class="task-check-box"><%= isDone ? '✓' : '' %></span>
+          </button>
+          <div class="task-main">
+            <button class="task-title" type="button" <%= isDone ? 'disabled' : '' %>><%= t.title %></button>
+            <% if (t.focus_ms > 0) { %><div class="task-focus"><%= fmtDur(t.focus_ms) %> focused</div><% } %>
+          </div>
+          <button class="task-menu-btn btn-back" type="button" data-id="<%= t.id %>" aria-label="Task options">⋯</button>
+        </div>
+      <% }); %>
+    <% } %>
+  </div>
+
+  <!-- Add a task -->
+  <div class="add-task-row">
+    <input id="add-task-input" class="input" maxlength="200" placeholder="Add a task" autocomplete="off">
+    <button class="btn btn-primary" id="add-task-submit" type="button">Add</button>
+  </div>
+</div>
+
+<!-- Sticky start bar -->
+<div class="sticky-task-bar" id="sticky-task-bar">
+  <div class="sticky-task-label" id="sticky-task-label"></div>
+  <div class="sticky-task-actions" id="sticky-task-actions">
+    <button class="btn btn-sm btn-primary" id="start-pomodoro" type="button">Pomodoro</button>
+    <button class="btn btn-sm btn-secondary" id="start-marathon" type="button">Marathon</button>
+  </div>
+</div>
+
+<!-- Goal menu -->
+<div class="dialog-overlay" id="goal-menu" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title">Goal options</div>
+      <button class="dialog-close" data-close="goal-menu" type="button">✕</button>
+    </div>
+    <button class="btn btn-secondary" style="width:100%;margin-bottom:var(--space-sm)" id="menu-rename" type="button">Rename</button>
+    <button class="btn btn-secondary" style="width:100%;margin-bottom:var(--space-sm)" id="menu-archive" type="button"><%= goal.archived_at ? 'Unarchive' : 'Archive' %></button>
+    <button class="btn btn-danger" style="width:100%" id="menu-delete" type="button">Delete goal</button>
+  </div>
+</div>
+
+<!-- Rename goal -->
+<div class="dialog-overlay" id="goal-rename" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title">Rename goal</div>
+      <button class="dialog-close" data-close="goal-rename" type="button">✕</button>
+    </div>
+    <input id="rename-input" class="input" maxlength="80" value="<%= goal.title %>">
+    <div id="rename-error" class="field-error" style="display:none"></div>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" data-close="goal-rename" type="button">Cancel</button>
+      <button class="btn btn-primary" id="rename-save" type="button">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Delete goal -->
+<div class="dialog-overlay" id="goal-delete" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title">Delete goal?</div>
+      <button class="dialog-close" data-close="goal-delete" type="button">✕</button>
+    </div>
+    <p style="color:var(--text-secondary);font-size:var(--font-sm)">This deletes the goal and its tasks. Time already studied is kept in your totals.</p>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" data-close="goal-delete" type="button">Cancel</button>
+      <button class="btn btn-danger" id="delete-confirm" type="button">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- Task menu -->
+<div class="dialog-overlay" id="task-menu" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title" id="task-menu-title">Task</div>
+      <button class="dialog-close" data-close="task-menu" type="button">✕</button>
+    </div>
+    <button class="btn btn-secondary" style="width:100%;margin-bottom:var(--space-sm)" id="task-edit" type="button">Edit</button>
+    <button class="btn btn-secondary" style="width:100%;margin-bottom:var(--space-sm)" id="task-up" type="button">Move up</button>
+    <button class="btn btn-secondary" style="width:100%;margin-bottom:var(--space-sm)" id="task-down" type="button">Move down</button>
+    <button class="btn btn-danger" style="width:100%" id="task-delete" type="button">Delete task</button>
+  </div>
+</div>
+
+<!-- Edit task -->
+<div class="dialog-overlay" id="task-edit-dialog" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title">Edit task</div>
+      <button class="dialog-close" data-close="task-edit-dialog" type="button">✕</button>
+    </div>
+    <input id="task-edit-input" class="input" maxlength="200">
+    <div id="task-edit-error" class="field-error" style="display:none"></div>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" data-close="task-edit-dialog" type="button">Cancel</button>
+      <button class="btn btn-primary" id="task-edit-save" type="button">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Celebration -->
+<div class="celebration-overlay" id="celebration" style="display:none">
+  <div class="celebration-card">
+    <div class="celebration-emoji">🎉</div>
+    <div class="celebration-title">Goal complete</div>
+    <div class="celebration-goal" id="celebration-goal"></div>
+    <div class="celebration-meta" id="celebration-meta"></div>
+    <button class="btn btn-primary" id="celebration-close" type="button" style="margin-top:var(--space-lg);width:100%">Back</button>
+  </div>
+</div>
+
+<script>
+(function() {
+  var GOAL_ID = <%- JSON.stringify(goal.id) %>;
+  var GOAL_ARCHIVED = <%- goal.archived_at ? 'true' : 'false' %>;
+  var list = document.getElementById('task-list');
+
+  function toast(msg, isError) {
+    var el = document.createElement('div');
+    el.className = 'toast' + (isError ? ' toast-error' : '');
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(function() { el.remove(); }, 2500);
+  }
+
+  function openDialog(id) { var el = document.getElementById(id); if (el) el.style.display = 'flex'; }
+  function closeDialog(id) { var el = document.getElementById(id); if (el) el.style.display = 'none'; }
+
+  // Any element with data-close closes that dialog.
+  document.querySelectorAll('[data-close]').forEach(function(btn) {
+    btn.addEventListener('click', function() { closeDialog(btn.getAttribute('data-close')); });
+  });
+  document.querySelectorAll('.dialog-overlay').forEach(function(ov) {
+    ov.addEventListener('click', function(e) { if (e.target === ov) ov.style.display = 'none'; });
+  });
+
+  function fmtDur(ms) {
+    ms = Math.max(0, ms);
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    if (h > 0) return h + 'h ' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm';
+    return s + 's';
+  }
+
+  function rows() { return Array.prototype.slice.call(document.querySelectorAll('.task-row')); }
+
+  function statusOf() {
+    var rs = rows();
+    if (rs.length === 0) return 'to_start';
+    var d = rs.filter(function(r) { return r.dataset.done === '1'; }).length;
+    if (d === rs.length) return 'finished';
+    if (d === 0) return 'to_start';
+    return 'ongoing';
+  }
+
+  function statusMeta(s) {
+    if (s === 'finished') return { label: '✓ Finished', cls: 'chip chip-success' };
+    if (s === 'ongoing') return { label: 'Ongoing', cls: 'chip chip-warning' };
+    return { label: 'To start', cls: 'chip' };
+  }
+
+  // Recompute the status chip, counts and progress bar from the DOM.
+  function renderSummary() {
+    var rs = rows();
+    var total = rs.length;
+    var d = rs.filter(function(r) { return r.dataset.done === '1'; }).length;
+    var s = statusOf();
+    var meta = statusMeta(s);
+    var chip = document.getElementById('goal-status-chip');
+    chip.className = meta.cls;
+    chip.textContent = meta.label;
+    document.getElementById('goal-progress-text').textContent = d + ' of ' + total + ' tasks';
+    var fill = document.getElementById('goal-progress-fill');
+    fill.style.width = (total > 0 ? Math.round(d / total * 100) : 0) + '%';
+    fill.className = 'progress-bar-fill' + (s === 'finished' ? ' complete' : '');
+    return s;
+  }
+
+  function setRowDone(row, isDone) {
+    row.dataset.done = isDone ? '1' : '0';
+    row.classList.toggle('done', isDone);
+    var check = row.querySelector('.task-check');
+    check.setAttribute('aria-pressed', isDone ? 'true' : 'false');
+    check.querySelector('.task-check-box').textContent = isDone ? '✓' : '';
+    row.querySelector('.task-title').disabled = isDone;
+  }
+
+  function updateSticky() {
+    var sel = document.querySelector('.task-row.selected');
+    var label = document.getElementById('sticky-task-label');
+    var actions = document.getElementById('sticky-task-actions');
+    if (sel) {
+      label.innerHTML = 'Selected: <span class="sticky-task-name"></span>';
+      label.querySelector('.sticky-task-name').textContent = sel.querySelector('.task-title').textContent;
+      actions.style.display = 'flex';
+    } else {
+      label.textContent = 'Goal finished. Add a task to keep going.';
+      actions.style.display = 'none';
+    }
+  }
+
+  function selectNextUnchecked() {
+    var next = rows().filter(function(r) { return r.dataset.done !== '1'; })[0];
+    rows().forEach(function(r) { r.classList.remove('selected'); });
+    if (next) next.classList.add('selected');
+    updateSticky();
+  }
+
+  function selectRow(row) {
+    if (!row || row.dataset.done === '1') return;
+    rows().forEach(function(r) { r.classList.remove('selected'); });
+    row.classList.add('selected');
+    updateSticky();
+  }
+
+  function celebrate() {
+    document.getElementById('celebration-goal').textContent = document.getElementById('goal-title').textContent;
+    var rs = rows();
+    var d = rs.filter(function(r) { return r.dataset.done === '1'; }).length;
+    document.getElementById('celebration-meta').textContent =
+      d + (d === 1 ? ' task' : ' tasks') + ' done · ' + document.getElementById('goal-focus').textContent + ' focused';
+    document.getElementById('celebration').style.display = 'flex';
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) confetti();
+  }
+
+  function confetti() {
+    var colors = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#38bdf8'];
+    for (var i = 0; i < 70; i++) {
+      var p = document.createElement('div');
+      p.className = 'confetti-piece';
+      p.style.left = (Math.random() * 100) + 'vw';
+      p.style.background = colors[i % colors.length];
+      p.style.animationDelay = (Math.random() * 0.6) + 's';
+      p.style.animationDuration = (1.6 + Math.random() * 1.4) + 's';
+      document.body.appendChild(p);
+      (function(el) { setTimeout(function() { el.remove(); }, 3800); })(p);
+    }
+  }
+
+  // Toggle done / not done. Flips the UI at once, then saves; reverts on error.
+  function toggle(row) {
+    var before = statusOf();
+    var wasSelected = row.classList.contains('selected');
+    var nowDone = row.dataset.done !== '1';
+    setRowDone(row, nowDone);
+    if (nowDone && wasSelected) row.classList.remove('selected');
+    if (!document.querySelector('.task-row.selected')) selectNextUnchecked();
+    else updateSticky();
+    var after = renderSummary();
+    if (after === 'finished' && before !== 'finished') celebrate();
+
+    fetch('/api/tasks/' + row.dataset.id, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ done: nowDone }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) { if (!d.ok) throw new Error('save failed'); })
+      .catch(function() {
+        setRowDone(row, !nowDone);
+        renderSummary();
+        updateSticky();
+        toast('Could not save. Check your connection.', true);
+      });
+  }
+
+  // Row clicks: checkbox, title (select) and "..." menu.
+  list.addEventListener('click', function(e) {
+    var check = e.target.closest('.task-check');
+    if (check) { toggle(check.closest('.task-row')); return; }
+    var title = e.target.closest('.task-title');
+    if (title && !title.disabled) { selectRow(title.closest('.task-row')); return; }
+    var menu = e.target.closest('.task-menu-btn');
+    if (menu) { openTaskMenu(menu.closest('.task-row')); return; }
+  });
+
+  // ---- Add task ----
+  var addInput = document.getElementById('add-task-input');
+  function addTask() {
+    var val = addInput.value.trim();
+    if (!val) return;
+    fetch('/api/goals/' + GOAL_ID + '/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: val }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (!d.ok) throw new Error(d.error || 'failed');
+        // Reload so the new task lands in the right place with server ordering.
+        window.location.reload();
+      })
+      .catch(function() { toast('Could not add the task.', true); });
+  }
+  document.getElementById('add-task-submit').addEventListener('click', addTask);
+  addInput.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); addTask(); } });
+
+  // ---- Goal menu ----
+  document.getElementById('goal-title').addEventListener('click', function() {
+    document.getElementById('rename-input').value = document.getElementById('goal-title').textContent;
+    openDialog('goal-rename');
+  });
+  document.getElementById('goal-menu-btn').addEventListener('click', function() { openDialog('goal-menu'); });
+  document.getElementById('menu-rename').addEventListener('click', function() {
+    closeDialog('goal-menu');
+    document.getElementById('rename-input').value = document.getElementById('goal-title').textContent;
+    openDialog('goal-rename');
+  });
+  document.getElementById('menu-archive').addEventListener('click', function() {
+    fetch('/api/goals/' + GOAL_ID, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived: !GOAL_ARCHIVED }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) { if (!d.ok) throw new Error(); window.location.href = '/study'; })
+      .catch(function() { toast('Could not archive the goal.', true); });
+  });
+  document.getElementById('menu-delete').addEventListener('click', function() {
+    closeDialog('goal-menu');
+    openDialog('goal-delete');
+  });
+  document.getElementById('delete-confirm').addEventListener('click', function() {
+    fetch('/api/goals/' + GOAL_ID, { method: 'DELETE' })
+      .then(function(r) { return r.json(); })
+      .then(function(d) { if (!d.ok) throw new Error(); window.location.href = '/study'; })
+      .catch(function() { toast('Could not delete the goal.', true); });
+  });
+
+  document.getElementById('rename-save').addEventListener('click', function() {
+    var val = document.getElementById('rename-input').value.trim();
+    var err = document.getElementById('rename-error');
+    if (!val) { err.textContent = 'Title cannot be empty'; err.style.display = 'block'; return; }
+    fetch('/api/goals/' + GOAL_ID, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: val }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (!d.ok) throw new Error();
+        document.getElementById('goal-title').textContent = val;
+        document.title = 'GrandBlue - ' + val;
+        closeDialog('goal-rename');
+      })
+      .catch(function() { err.textContent = 'Could not rename. Try again.'; err.style.display = 'block'; });
+  });
+
+  // ---- Task menu ----
+  var currentTaskId = null;
+  function openTaskMenu(row) {
+    currentTaskId = row.dataset.id;
+    document.getElementById('task-menu-title').textContent = row.querySelector('.task-title').textContent;
+    openDialog('task-menu');
+  }
+  document.getElementById('task-up').addEventListener('click', function() { moveTask('up'); });
+  document.getElementById('task-down').addEventListener('click', function() { moveTask('down'); });
+  function moveTask(dir) {
+    fetch('/api/tasks/' + currentTaskId, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ move: dir }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) { if (!d.ok) throw new Error(); window.location.reload(); })
+      .catch(function() { toast('Could not move the task.', true); });
+  }
+  document.getElementById('task-delete').addEventListener('click', function() {
+    fetch('/api/tasks/' + currentTaskId, { method: 'DELETE' })
+      .then(function(r) { return r.json(); })
+      .then(function(d) { if (!d.ok) throw new Error(); window.location.reload(); })
+      .catch(function() { toast('Could not delete the task.', true); });
+  });
+  document.getElementById('task-edit').addEventListener('click', function() {
+    var row = document.querySelector('.task-row[data-id="' + currentTaskId + '"]');
+    closeDialog('task-menu');
+    document.getElementById('task-edit-input').value = row ? row.querySelector('.task-title').textContent : '';
+    document.getElementById('task-edit-error').style.display = 'none';
+    openDialog('task-edit-dialog');
+  });
+  document.getElementById('task-edit-save').addEventListener('click', function() {
+    var val = document.getElementById('task-edit-input').value.trim();
+    var err = document.getElementById('task-edit-error');
+    if (!val) { err.textContent = 'Title cannot be empty'; err.style.display = 'block'; return; }
+    fetch('/api/tasks/' + currentTaskId, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: val }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (!d.ok) throw new Error();
+        var row = document.querySelector('.task-row[data-id="' + currentTaskId + '"]');
+        if (row) row.querySelector('.task-title').textContent = val;
+        closeDialog('task-edit-dialog');
+        updateSticky();
+      })
+      .catch(function() { err.textContent = 'Could not save. Try again.'; err.style.display = 'block'; });
+  });
+
+  // ---- Stubs until Study step 3 ships timers ----
+  document.getElementById('start-pomodoro').addEventListener('click', function() { toast('Pomodoro is coming soon'); });
+  document.getElementById('start-marathon').addEventListener('click', function() { toast('Marathon is coming soon'); });
+  document.getElementById('celebration-close').addEventListener('click', function() {
+    document.getElementById('celebration').style.display = 'none';
+  });
+
+  // Initial sticky bar state (first unchecked task is selected server-side).
+  updateSticky();
+})();
+</script>
+
+<%- include('_layout_close') %>

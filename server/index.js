@@ -56,7 +56,11 @@ fastify.register(require('@fastify/helmet'), {
   },
   xFrameOptions: { action: 'deny' },
   xContentTypeOptions: true,
-  referrerPolicy: { policy: 'no-referrer' },
+  // Must NOT be "no-referrer": browsers then send `Origin: null` on native
+  // form POSTs (login, register, create group, ...), which the CSRF origin
+  // check below rejects with 403. This policy keeps the real Origin on
+  // same-origin requests while still hiding paths from other sites.
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   hsts: false,
 });
 
@@ -114,6 +118,7 @@ fastify.register(require('./auth'));
 fastify.register(require('./groups'));
 fastify.register(require('./study'), { sessionStore, cookieSigner });
 fastify.register(require('./goals'));
+fastify.register(require('./studyPages'));
 fastify.register(require('./history'));
 fastify.register(require('./push'));
 
@@ -157,7 +162,15 @@ fastify.post('/avatar', async (req, reply) => {
   return reply.send({ ok: true });
 });
 
+// Study is the landing tab. "/" sends logged-in users there and everyone
+// else to the login page. The Groups list lives at /groups so the Groups tab
+// keeps its own URL.
 fastify.get('/', async (req, reply) => {
+  if (!req.session.userId) return reply.redirect('/login');
+  return reply.redirect('/study');
+});
+
+fastify.get('/groups', async (req, reply) => {
   if (!req.session.userId) return reply.redirect('/login');
 
   const db = fastify.db;
@@ -244,7 +257,7 @@ fastify.post('/change-password', async (req, reply) => {
 });
 
 fastify.setNotFoundHandler(async (req, reply) => {
-  return reply.view('404', { session: req.session || {} });
+  return reply.code(404).view('404', { session: req.session || {} });
 });
 
 fastify.setErrorHandler(async (err, req, reply) => {

@@ -1,5 +1,98 @@
 # STATUS — Study session lifetime rework
 
+## Hotfix — login broken on the public URL (CSRF + Referrer-Policy) (2026-12-05)
+
+**Symptom:** after the server restarted, logging in from a browser at
+`https://friday.tailc9d480.ts.net` failed. The browser console also showed a
+`/favicon.ico` Cross-Origin-Resource-Policy warning (harmless — see below).
+
+**Root cause:** `@fastify/helmet` was sending `Referrer-Policy: no-referrer`.
+Per the Fetch spec, for **native form submissions** (mode `navigate`) a
+`no-referrer` policy makes the browser send `Origin: null`. The CSRF origin
+check restored in Study step 1 then saw `Origin: null`, which didn't match the
+request host, and answered **403** — so every HTML form POST (login, register,
+create group, invite accept/decline, settings, ...) was rejected. `fetch()` API
+calls were unaffected because `fetch()` uses `mode: cors`, which always sends the
+real `Origin` even under `no-referrer` (this is why the JSON API tests passed).
+
+**Fix:** `server/index.js` — helmet `referrerPolicy` is now
+`strict-origin-when-cross-origin` (the browser default). Same-origin form POSTs
+send the real `Origin`, so the CSRF check passes; cross-origin paths are still
+hidden. The CSRF check still rejects `Origin: null` on purpose.
+
+**Tests:** `scripts/security-test.js` gained 2 checks — the page must advertise a
+non-`no-referrer` policy, and `Origin: null` must be rejected. Now
+**41 passed, 0 failed** (goals suite still 31/0).
+
+**To apply:** restart the app (`sudo systemctl restart abs`). No database or
+`.env` change. Installed PWAs don't need reinstalling for this.
+
+**About the favicon warning:** `/favicon.ico` isn't served (the app declares
+`/icon.svg`), so it falls through to the 404 page. The CORP warning is noise and
+does not affect login.
+
+## Study step 2 — Study tab UI: home, goals list and goal page (2026-12-05)
+
+Step 2 of the Study tab: the centre tab, the landing redirect, the Study home
+and the goal page. **No timers yet** — Pomodoro/Marathon buttons and the quick
+start row are stubs that show "coming soon". The goals/tasks JSON API from step 1
+is reused unchanged.
+
+### Navigation and landing
+- `views/_layout.ejs` — the sidebar and bottom tab bar are now **Groups | Study | You**. Study sits in the centre and is always accented (its own `tab-study` / `nav-study` classes, slightly larger icon).
+- `/` now redirects logged-in users to `/study` and everyone else to `/login`. The Groups list moved to **`/groups`** so the Groups tab keeps its own URL (`server/index.js`). All "go home" redirects in `server/groups.js`, the back arrows in `views/group.ejs`, and the 404/error "Go" buttons were pointed at `/groups` or `/study`.
+- Login and register now land on `/study` (`server/auth.js`).
+- `web/dist/site.webmanifest` — `start_url` is now `/study`.
+
+### New files
+- `server/goalData.js` — shared goal/task SQL (derived status, `focus_ms`, listing and chip counts). `server/goals.js` (step 1) now imports its `GOAL_COLUMNS` / `TASK_COLUMNS` / `getGoal` from here, so the derivation rules live in one place.
+- `server/studyPages.js` — page routes: `GET /study` (goals list) and `GET /study/goal/:id`. Renders EJS only; the JSON API stays in `server/goals.js`.
+- `views/study-home.ejs` — Study home (see below).
+- `views/study-goal.ejs` — Goal page (see below).
+- `public/css/app.css` — new additive classes for the Study UI (quick start, totals strip, filter chips, goal cards, task rows, sticky bar, celebration, confetti, `.input`). Reuses the existing tokens; no new dependency.
+
+### Study home (`GET /study`)
+- Quick start row at the very top: two large **Pomodoro** and **Marathon** buttons (stubs).
+- Totals strip: **Today** and **This week**, from the sessions table (`studyState` helpers).
+- Hidden active-run banner slot (`#run-banner`) for Study step 3.
+- Filter chips **All / To start / Ongoing / Finished / Archived** with live counts, server-side via `?status=`.
+- Goal cards: title, status chip (grey / amber / green ✓), "x of y tasks", progress bar, and focused time. Finished goals sit last in "All".
+- Floating "+" opens the **New goal** bottom sheet: title + a task list (Enter adds another) → `POST /api/goals` → opens the new goal page.
+- Empty, loading and error states (create shows "Creating…" and inline errors; empty state per filter).
+
+### Goal page (`GET /study/goal/:id`)
+- Header: back arrow, title (tap to rename), "⋯" menu with **Rename / Archive or Unarchive / Delete** (delete has a confirmation).
+- Status chip, "x of y tasks" and total focused time; progress bar.
+- Checklist: checkbox, task title, per-task focused time, and a "⋯" menu per task (**Edit / Move up / Move down / Delete**).
+- Tapping an unchecked task title selects it (accent border). Done tasks are struck through and cannot be selected. The first unchecked task is selected by default.
+- Add-task field at the bottom.
+- Sticky **Pomodoro | Marathon** bar above the tab bar for the selected task (stubs). When every task is done it says "Goal finished. Add a task to keep going."
+- Ticking/unticking updates the status chip and progress **at once** (optimistic, reverted on error). When a tick makes the goal **Finished**, the celebration card with confetti shows once (respects `prefers-reduced-motion`).
+
+### Small fix found on the way
+- `server/index.js` — the not-found handler now returns **status 404** (`reply.code(404).view('404')`). It previously rendered the 404 page with status 200, which the new goal-page cross-user check depends on.
+
+### Tests
+- `scripts/security-test.js` — home checks use `/groups`, `"/"` redirect is checked, plus 6 new Study checks: study home loads / requires login, goal page loads / requires login, and an outsider gets **404** for another user's goal.
+- `node scripts/test-goals.js` → **31 passed, 0 failed** (unchanged).
+- `node scripts/security-test.js` → **39 passed, 0 failed** (was 33).
+
+### How to test by hand
+1. Run the app: `node server/index.js` (or restart your own dev instance — do not touch the systemd service).
+2. Log in. You should land on **Study**, with the bottom bar showing **Groups | Study | You** and Study accented. On a desktop-width window the same three items are in the left sidebar.
+3. Type `/` in the address bar → it redirects to `/study`. Tap **Groups** → `/groups` still lists your groups.
+4. Study home: check the Pomodoro/Marathon buttons (tap one → "coming soon"), the Today/This week totals, and the filter chips with counts.
+5. Tap **+** → New goal. Add a title and a couple of tasks (Enter adds another), then Create. The new goal opens.
+6. On the goal page: tap a checkbox → the status chip and progress bar change immediately. Tick the last task → the confetti celebration shows once.
+7. Tap an unchecked task title → accent border and the sticky bar shows "Selected: …". Tap a done task title → nothing (cannot select). Use the task "⋯" to edit / move / delete.
+8. Tap the goal title to rename; use the goal "⋯" to archive (goal disappears from All, appears under Archived) and unarchive; delete asks for confirmation.
+9. Filter chips: All / To start / Ongoing / Finished / Archived each show the right goals and counts.
+
+### Notes
+- **Installed PWA apps may need reinstalling** to pick up the new `start_url: /study` (especially on iPhone). A normal browser tab is unaffected.
+- `AGENTS.md` asked for every new route in `SECURITY.md`, but no `SECURITY.md` exists in the repo. The routes are covered in `scripts/security-test.js` instead; say the word and I can create `SECURITY.md`.
+- `ui_specs.md` still describes a two-tab bar (Groups + You); the three-tab decision is final in `AGENTS.md`, so that line was updated to match.
+
 ## Study step 1 — data model + goals/tasks API (2026-12-05)
 
 Step 1 of the Study tab. No UI yet: just the schema and the JSON API for goals and tasks.

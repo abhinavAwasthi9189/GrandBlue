@@ -2,7 +2,7 @@
   "name": "GrandBlue",
   "short_name": "GrandBlue",
   "description": "Study together with friends",
-  "start_url": "/",
+  "start_url": "/study",
   "display": "standalone",
   "background_color": "#f8fafc",
   "theme_color": "#6366f1",

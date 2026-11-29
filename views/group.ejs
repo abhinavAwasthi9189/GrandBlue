@@ -8,7 +8,7 @@
 
   <div class="header-bar" style="margin-bottom:var(--space-md)">
     <div style="display:flex;align-items:center;gap:var(--space-md);min-width:0">
-      <a href="/" class="btn-back" style="font-size:1.2rem;text-decoration:none;color:var(--text-secondary)">←</a>
+      <a href="/groups" class="btn-back" style="font-size:1.2rem;text-decoration:none;color:var(--text-secondary)">←</a>
       <h1 style="font-size:var(--font-xl);font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><%= group.name %></h1>
     </div>
     <div class="header-actions">
@@ -22,7 +22,7 @@
 
   <% if (!membership) { %>
     <div class="empty-state"><div class="empty-state-text">You are not a member of this group.</div></div>
-    <p style="text-align:center;margin-top:var(--space-md)"><a href="/" class="btn btn-secondary">Back to home</a></p>
+    <p style="text-align:center;margin-top:var(--space-md)"><a href="/groups" class="btn btn-secondary">Back to home</a></p>
   <% } else if (membership.status !== 'active') { %>
     <div class="empty-state"><div class="empty-state-text">Waiting for admin approval.</div></div>
   <% } else { %>

@@ -1,0 +1,238 @@
+<%
+// Format milliseconds as "1h 05m" / "12m" / "30s".
+function fmtDur(ms) {
+  ms = Math.max(0, ms);
+  var s = Math.floor(ms / 1000);
+  var h = Math.floor(s / 3600);
+  var m = Math.floor((s % 3600) / 60);
+  if (h > 0) return h + 'h ' + String(m).padStart(2, '0') + 'm';
+  if (m > 0) return m + 'm';
+  return s + 's';
+}
+function pct(done, total) { return total > 0 ? Math.round(done / total * 100) : 0; }
+var statusMeta = {
+  to_start: { label: 'To start', cls: 'chip' },
+  ongoing: { label: 'Ongoing', cls: 'chip chip-warning' },
+  finished: { label: '✓ Finished', cls: 'chip chip-success' },
+};
+var filterDefs = [
+  { key: 'all', label: 'All' },
+  { key: 'to_start', label: 'To start' },
+  { key: 'ongoing', label: 'Ongoing' },
+  { key: 'finished', label: 'Finished' },
+  { key: 'archived', label: 'Archived' },
+];
+%><!DOCTYPE html>
+<html lang="en">
+<head>
+<%- include('_layout', { title: 'Study', page: 'study', wide: true, pendingInviteCount: pendingInviteCount }) %>
+
+  <div class="header-bar" style="margin-bottom:var(--space-lg)">
+    <h1 style="font-size:var(--font-xl);font-weight:700">Study</h1>
+    <button class="btn btn-primary btn-sm desktop-new-btn" id="new-goal-desktop" type="button">New goal</button>
+  </div>
+
+  <!-- Quick start: no goal needed -->
+  <div class="quick-start">
+    <button class="quick-start-btn" id="quick-pomodoro" type="button">
+      <span class="quick-start-icon">⏱</span>
+      <span class="quick-start-label">Pomodoro</span>
+      <span class="quick-start-sub">Focus timer · coming soon</span>
+    </button>
+    <button class="quick-start-btn" id="quick-marathon" type="button">
+      <span class="quick-start-icon">▶</span>
+      <span class="quick-start-label">Marathon</span>
+      <span class="quick-start-sub">Open stopwatch · coming soon</span>
+    </button>
+  </div>
+
+  <!-- Totals (from the sessions table) -->
+  <div class="totals-strip">
+    <div class="total">
+      <div class="total-label">Today</div>
+      <div class="total-value"><%= fmtDur(todayMs) %></div>
+    </div>
+    <div class="total">
+      <div class="total-label">This week</div>
+      <div class="total-value"><%= fmtDur(weekMs) %></div>
+    </div>
+  </div>
+
+  <!-- Active-run banner slot (filled in Study step 3) -->
+  <div id="run-banner" class="run-banner" style="display:none" aria-hidden="true"></div>
+
+  <!-- Filter chips -->
+  <div class="filter-chips">
+    <% filterDefs.forEach(function(f) { %>
+      <a href="/study?status=<%= f.key %>" class="filter-chip <%= status === f.key ? 'active' : '' %>">
+        <%= f.label %> <span class="chip-count"><%= counts[f.key] %></span>
+      </a>
+    <% }); %>
+  </div>
+
+  <!-- Goal cards -->
+  <% if (goals.length === 0) { %>
+    <div class="empty-state" style="margin-top:var(--space-xl)">
+      <div class="empty-state-icon">◈</div>
+      <div class="empty-state-title"><%= status === 'archived' ? 'No archived goals' : (status === 'all' ? 'No goals yet' : 'Nothing here') %></div>
+      <div class="empty-state-text">
+        <% if (status === 'all') { %>
+          Make one and break it into tasks, or just start a Pomodoro or Marathon above.
+        <% } else { %>
+          Try another filter.
+        <% } %>
+      </div>
+    </div>
+  <% } else { %>
+    <% goals.forEach(function(g) {
+      var meta = statusMeta[g.status] || statusMeta.to_start;
+      var percent = pct(g.done_count, g.task_count);
+    %>
+      <a href="/study/goal/<%= g.id %>" class="goal-card card" data-status="<%= g.status %>">
+        <div class="goal-card-top">
+          <div class="goal-title"><%= g.title %></div>
+          <span class="<%= meta.cls %>"><%= meta.label %></span>
+        </div>
+        <div class="goal-meta">
+          <span><%= g.done_count %> of <%= g.task_count %> tasks</span>
+          <% if (g.focus_ms > 0) { %><span>· <span class="font-mono"><%= fmtDur(g.focus_ms) %></span></span><% } %>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-bar-fill <%= g.status === 'finished' ? 'complete' : '' %>" style="width:<%= percent %>%"></div>
+        </div>
+      </a>
+    <% }); %>
+  <% } %>
+
+  <!-- Floating add -->
+  <button class="fab" id="new-goal-fab" type="button" aria-label="New goal">+</button>
+
+  <!-- New goal bottom sheet -->
+  <div class="dialog-overlay" id="new-goal-dialog" style="display:none">
+    <div class="dialog-content">
+      <div class="dialog-header">
+        <div class="dialog-title">New goal</div>
+        <button class="dialog-close" id="new-goal-close" type="button">✕</button>
+      </div>
+      <label class="field-label" for="goal-title-input">Goal title</label>
+      <input id="goal-title-input" class="input" maxlength="80" placeholder="e.g. Finish chapter 3" autocomplete="off">
+      <div class="field-label" style="margin-top:var(--space-md)">Tasks</div>
+      <div id="new-task-list" class="new-task-list"></div>
+      <div style="display:flex;gap:var(--space-sm);margin-top:var(--space-sm)">
+        <input id="new-task-input" class="input" maxlength="200" placeholder="Add a task" autocomplete="off">
+        <button class="btn btn-secondary" id="new-task-add" type="button">Add</button>
+      </div>
+      <div id="new-goal-error" class="field-error" style="display:none"></div>
+      <div class="dialog-actions">
+        <button class="btn btn-secondary" id="new-goal-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="new-goal-create" type="button">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  (function() {
+    function toast(msg, isError) {
+      var el = document.createElement('div');
+      el.className = 'toast' + (isError ? ' toast-error' : '');
+      el.textContent = msg;
+      document.body.appendChild(el);
+      setTimeout(function() { el.remove(); }, 2500);
+    }
+
+    // Quick start buttons are stubs until Study step 3 ships timers.
+    document.getElementById('quick-pomodoro').addEventListener('click', function() {
+      toast('Pomodoro is coming soon');
+    });
+    document.getElementById('quick-marathon').addEventListener('click', function() {
+      toast('Marathon is coming soon');
+    });
+
+    // ---- New goal sheet ----
+    var dialog = document.getElementById('new-goal-dialog');
+    var titleInput = document.getElementById('goal-title-input');
+    var taskInput = document.getElementById('new-task-input');
+    var taskList = document.getElementById('new-task-list');
+    var errorEl = document.getElementById('new-goal-error');
+    var createBtn = document.getElementById('new-goal-create');
+    var tasks = [];
+
+    function openSheet() {
+      tasks = [];
+      taskList.innerHTML = '';
+      titleInput.value = '';
+      taskInput.value = '';
+      errorEl.style.display = 'none';
+      dialog.style.display = 'flex';
+      titleInput.focus();
+    }
+    function closeSheet() { dialog.style.display = 'none'; }
+
+    function renderTasks() {
+      taskList.innerHTML = '';
+      tasks.forEach(function(t, i) {
+        var row = document.createElement('div');
+        row.className = 'new-task-item';
+        var span = document.createElement('span');
+        span.textContent = t;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = '✕';
+        btn.setAttribute('aria-label', 'Remove task');
+        btn.addEventListener('click', function() { tasks.splice(i, 1); renderTasks(); });
+        row.appendChild(span);
+        row.appendChild(btn);
+        taskList.appendChild(row);
+      });
+    }
+
+    function addTask() {
+      var val = taskInput.value.trim();
+      if (!val) return;
+      if (tasks.length >= 100) { showError('Max 100 tasks per goal'); return; }
+      tasks.push(val);
+      taskInput.value = '';
+      taskInput.focus();
+      renderTasks();
+    }
+
+    function showError(msg) { errorEl.textContent = msg; errorEl.style.display = 'block'; }
+
+    document.getElementById('new-goal-fab').addEventListener('click', openSheet);
+    document.getElementById('new-goal-desktop').addEventListener('click', openSheet);
+    document.getElementById('new-goal-close').addEventListener('click', closeSheet);
+    document.getElementById('new-goal-cancel').addEventListener('click', closeSheet);
+    dialog.addEventListener('click', function(e) { if (e.target === dialog) closeSheet(); });
+    document.getElementById('new-task-add').addEventListener('click', addTask);
+    taskInput.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') { e.preventDefault(); addTask(); }
+    });
+
+    createBtn.addEventListener('click', function() {
+      var title = titleInput.value.trim();
+      if (!title) { showError('Give the goal a title'); return; }
+      errorEl.style.display = 'none';
+      createBtn.disabled = true;
+      createBtn.textContent = 'Creating…';
+      fetch('/api/goals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title, tasks: tasks }),
+      })
+        .then(function(r) { return r.json().then(function(d) { return { status: r.status, d: d }; }); })
+        .then(function(res) {
+          if (res.status === 201) { window.location.href = '/study/goal/' + res.d.goal.id; return; }
+          showError((res.d && res.d.error) || 'Could not create the goal');
+          createBtn.disabled = false;
+          createBtn.textContent = 'Create';
+        })
+        .catch(function() {
+          showError('Network error. Try again.');
+          createBtn.disabled = false;
+          createBtn.textContent = 'Create';
+        });
+    });
+  })();
+  </script>
+
+<%- include('_layout_close') %>

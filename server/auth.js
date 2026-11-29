@@ -8,7 +8,7 @@ module.exports = async function (fastify, opts) {
   const SIGNUP_CODE = process.env.SIGNUP_CODE || null;
 
   fastify.get('/register', async (req, reply) => {
-    if (req.session.userId) return reply.redirect('/');
+    if (req.session.userId) return reply.redirect('/study');
     return reply.view('register', { signupCodeRequired: !!SIGNUP_CODE });
   });
 
@@ -38,11 +38,11 @@ module.exports = async function (fastify, opts) {
     req.session.regenerate();
     req.session.userId = fastify.db.prepare('SELECT id FROM users WHERE username = ?').get(username).id;
     req.session.username = username;
-    return reply.redirect('/');
+    return reply.redirect('/study');
   });
 
   fastify.get('/login', async (req, reply) => {
-    if (req.session.userId) return reply.redirect('/');
+    if (req.session.userId) return reply.redirect('/study');
     return reply.view('login');
   });
 
@@ -64,7 +64,7 @@ module.exports = async function (fastify, opts) {
     req.session.regenerate();
     req.session.userId = user.id;
     req.session.username = user.username;
-    return reply.redirect('/');
+    return reply.redirect('/study');
   });
 
   fastify.get('/logout', async (req, reply) => {

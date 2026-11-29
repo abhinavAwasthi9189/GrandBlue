@@ -13,7 +13,7 @@ Read together with specs.md. This file describes screens and layout only. Backen
 - Every list has an empty state, a loading state, and an error state with a retry.
 
 ## Navigation
-- Bottom tab bar with two tabs: **Groups** (left) and **You** (right). Visible on all top-level screens and inside a group (Groups stays highlighted).
+- Bottom tab bar with three tabs: **Groups** (left), **Study** (centre, accented) and **You** (right). Visible on all top-level screens and inside a group (Groups stays highlighted). Study is the landing tab.
 - Pending invites show as a small badge on the Groups tab.
 - **Mini timer bar** sits just above the tab bar while the user is studying: running time, Pause, Stop. Tapping it opens the group they started in. A study session belongs to the user, so one timer counts for every group.
 - Group pages use top tabs (Members, Study, Leetwars) with real URLs, so the back button works.
@@ -79,7 +79,7 @@ All return JSON, check the session cookie, and only answer for members of the gr
 - `GET /api/group/:id/leetwars/daily?week=YYYY-MM-DD`: per member, XP and solves per day, plus the recent solves feed.
 
 ## Desktop layout (min-width 900px, same HTML)
-- The bottom tab bar becomes a left sidebar with the same two items, and the mini timer bar moves to the bottom of the sidebar.
+- The bottom tab bar becomes a left sidebar with the same three items, and the mini timer bar moves to the bottom of the sidebar.
 - Content is centred, max width about 1100px.
 - Groups tab: group cards in a grid; "+" becomes a "New group" button in the top bar; bottom sheets become centred dialogs.
 - You tab: study and LeetCode sections side by side.

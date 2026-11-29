@@ -1,4 +1,5 @@
 const rateLimit = require('./rateLimit');
+const { GOAL_COLUMNS, TASK_COLUMNS, getGoal } = require('./goalData');
 
 // Limits from the study spec (enforced here, never only in the UI).
 const MAX_ACTIVE_GOALS = 50;
@@ -10,35 +11,6 @@ const MAX_TASK_TITLE = 200;
 // test suite and normal use never trip them).
 const goalWriteRL = rateLimit({ max: 120, windowMs: 60000, json: true, keyFn: req => 'goal:' + req.session.userId });
 const taskWriteRL = rateLimit({ max: 300, windowMs: 60000, json: true, keyFn: req => 'task:' + req.session.userId });
-
-// Goal status is derived from its tasks and never stored:
-//   to_start  = no task done (also when there are no tasks)
-//   ongoing   = some done, not all
-//   finished  = at least one task and all done
-const STATUS_CASE = `CASE
-  WHEN (SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id) = 0 THEN 'to_start'
-  WHEN (SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id AND t.done_at_ms IS NULL) = 0 THEN 'finished'
-  WHEN (SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id AND t.done_at_ms IS NOT NULL) = 0 THEN 'to_start'
-  ELSE 'ongoing'
-END`;
-
-// Focus time = the sum of that goal's / task's session rows. Open sessions
-// (end_ms NULL) count up to now, and the clamp keeps any bad row at >= 0.
-const FOCUS_GOAL = `(SELECT COALESCE(SUM(MAX(0, MIN(COALESCE(s.end_ms, @now), @now) - s.start_ms)), 0)
-  FROM sessions s WHERE s.goal_id = g.id)`;
-const FOCUS_TASK = `(SELECT COALESCE(SUM(MAX(0, MIN(COALESCE(s.end_ms, @now), @now) - s.start_ms)), 0)
-  FROM sessions s WHERE s.task_id = t.id)`;
-
-const GOAL_COLUMNS = `
-  g.id, g.user_id, g.title, g.created_at, g.archived_at,
-  (SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id) AS task_count,
-  (SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id AND t.done_at_ms IS NOT NULL) AS done_count,
-  ${FOCUS_GOAL} AS focus_ms,
-  ${STATUS_CASE} AS status`;
-
-const TASK_COLUMNS = `
-  t.id, t.goal_id, t.title, t.position, t.done_at_ms, t.created_at,
-  ${FOCUS_TASK} AS focus_ms`;
 
 function toId(v) {
   const n = Number(v);
@@ -61,12 +33,6 @@ module.exports = async function (fastify, opts) {
       return false;
     }
     return true;
-  }
-
-  function getGoal(userId, id) {
-    return db.prepare(
-      `SELECT ${GOAL_COLUMNS} FROM goals g WHERE g.id = @id AND g.user_id = @uid`
-    ).get({ id, uid: userId, now: Date.now() });
   }
 
   // ── Goals ──────────────────────────────────────────────────────────────────
@@ -139,7 +105,7 @@ module.exports = async function (fastify, opts) {
       return info.lastInsertRowid;
     })();
 
-    return reply.code(201).send({ ok: true, goal: getGoal(userId, goalId) });
+    return reply.code(201).send({ ok: true, goal: getGoal(db, userId, goalId) });
   });
 
   fastify.get('/api/goals/:id', async (req, reply) => {
@@ -148,7 +114,7 @@ module.exports = async function (fastify, opts) {
     const id = toId(req.params.id);
     if (!id) return reply.code(404).send({ ok: false, error: 'not found' });
 
-    const goal = getGoal(req.session.userId, id);
+    const goal = getGoal(db, req.session.userId, id);
     if (!goal) return reply.code(404).send({ ok: false, error: 'not found' });
 
     goal.tasks = db.prepare(
@@ -182,7 +148,7 @@ module.exports = async function (fastify, opts) {
       }
     }
 
-    return reply.send({ ok: true, goal: getGoal(userId, id) });
+    return reply.send({ ok: true, goal: getGoal(db, userId, id) });
   });
 
   fastify.delete('/api/goals/:id', async (req, reply) => {

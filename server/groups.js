@@ -33,7 +33,7 @@ module.exports = async function (fastify, opts) {
     });
     insert();
 
-    return reply.redirect('/');
+    return reply.redirect('/groups');
   });
 
   fastify.get('/group/:id', async (req, reply) => {
@@ -138,7 +138,7 @@ module.exports = async function (fastify, opts) {
     if (!username) return reply.redirect('/group/' + req.params.id);
 
     const group = fastify.db.prepare('SELECT * FROM groups WHERE id = ?').get(req.params.id);
-    if (!group) return reply.redirect('/');
+    if (!group) return reply.redirect('/groups');
 
     const membership = fastify.db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ? AND role = ? AND status = ?'
@@ -185,12 +185,12 @@ module.exports = async function (fastify, opts) {
 
   fastify.get('/invite-link/:id', async (req, reply) => {
     const group = fastify.db.prepare('SELECT * FROM groups WHERE id = ?').get(req.params.id);
-    if (!group) return reply.redirect('/');
+    if (!group) return reply.redirect('/groups');
 
     const membership = fastify.db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ? AND role = ? AND status = ?'
     ).get(req.params.id, req.session.userId, 'admin', 'active');
-    if (!membership) return reply.redirect('/');
+    if (!membership) return reply.redirect('/groups');
 
     const code = crypto.randomBytes(8).toString('hex');
     const now = Date.now();
@@ -213,7 +213,7 @@ module.exports = async function (fastify, opts) {
     const existing = db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ?'
     ).get(invite.group_id, userId);
-    if (existing) return { redirect: '/' };
+    if (existing) return { redirect: '/groups' };
 
     const cap = db.transaction(() => {
       const active = db.prepare(
@@ -249,7 +249,7 @@ module.exports = async function (fastify, opts) {
 
   fastify.post('/join', async (req, reply) => {
     const code = (req.body && req.body.code || '').trim();
-    if (!code) return reply.redirect('/?error=' + encodeURIComponent('Enter an invite code'));
+    if (!code) return reply.redirect('/groups?error=' + encodeURIComponent('Enter an invite code'));
     const result = joinByCode(fastify.db, code, req.session.userId);
     if (result.redirect) return reply.redirect(result.redirect);
     if (result.error) return reply.view('join', { session: req.session, error: result.error });
@@ -322,7 +322,7 @@ module.exports = async function (fastify, opts) {
     const m = fastify.db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ? AND status = ?'
     ).get(req.params.groupId, req.session.userId, 'invited');
-    if (!m) return reply.redirect('/');
+    if (!m) return reply.redirect('/groups');
 
     const cap = fastify.db.transaction(() => {
       const active = fastify.db.prepare(
@@ -342,7 +342,7 @@ module.exports = async function (fastify, opts) {
     try {
       cap();
     } catch (e) {
-      return reply.redirect('/?error=' + encodeURIComponent(e.message));
+      return reply.redirect('/groups?error=' + encodeURIComponent(e.message));
     }
 
     const groupName = fastify.db.prepare('SELECT name FROM groups WHERE id = ?').get(req.params.groupId);
@@ -358,14 +358,14 @@ module.exports = async function (fastify, opts) {
       'DELETE FROM memberships WHERE group_id = ? AND user_id = ? AND status = ?'
     ).run(req.params.groupId, req.session.userId, 'invited');
 
-    return reply.redirect('/');
+    return reply.redirect('/groups');
   });
 
   fastify.post('/group/:id/leave', async (req, reply) => {
     const m = fastify.db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ?'
     ).get(req.params.id, req.session.userId);
-    if (!m) return reply.redirect('/');
+    if (!m) return reply.redirect('/groups');
 
     if (m.role === 'admin' && m.status === 'active') {
       const otherAdmins = fastify.db.prepare(
@@ -378,14 +378,14 @@ module.exports = async function (fastify, opts) {
     }
 
     fastify.db.prepare('DELETE FROM memberships WHERE group_id = ? AND user_id = ?').run(req.params.id, req.session.userId);
-    return reply.redirect('/');
+    return reply.redirect('/groups');
   });
 
   fastify.post('/group/:id/settings', async (req, reply) => {
     const membership = fastify.db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ? AND role = ? AND status = ?'
     ).get(req.params.id, req.session.userId, 'admin', 'active');
-    if (!membership) return reply.redirect('/');
+    if (!membership) return reply.redirect('/groups');
 
     const { name, weekly_quota } = req.body;
     if (name && name.trim().length > 0) {
@@ -400,12 +400,12 @@ module.exports = async function (fastify, opts) {
     const membership = fastify.db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ? AND role = ? AND status = ?'
     ).get(req.params.id, req.session.userId, 'admin', 'active');
-    if (!membership) return reply.redirect('/');
+    if (!membership) return reply.redirect('/groups');
 
     const target = fastify.db.prepare(
       'SELECT * FROM memberships WHERE group_id = ? AND user_id = ?'
     ).get(req.params.id, req.params.userId);
-    if (!target) return reply.redirect('/');
+    if (!target) return reply.redirect('/groups');
 
     if (target.role === 'admin') return reply.redirect('/group/' + req.params.id);
 

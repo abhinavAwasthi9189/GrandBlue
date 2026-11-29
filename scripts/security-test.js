@@ -134,20 +134,62 @@ async function main() {
   assert(outsiderCookie, 'outsider got session cookie');
   console.log('  OK   users created');
 
-  // Home loads
-  const h = await GET('/', { cookie: ownerCookie });
-  assert(h.status === 200, 'owner home loads');
+  // Home: "/" is the Study landing redirect; the Groups list is at /groups.
+  const slash = await GET('/', { cookie: ownerCookie });
+  assert(slash.status === 302 && slash.headers.location === '/study', '"/" redirects logged-in users to /study');
+  const h = await GET('/groups', { cookie: ownerCookie });
+  assert(h.status === 200, 'owner groups page loads');
 
   // ── create group ───────────────────────────────────────────────────────────
   await test('owner creates group', async () => {
     const r = await POST('/create-group', { body: { name: 't_grp_' + RND, weekly_quota: '5' }, cookie: ownerCookie });
     assert(r.status === 302, 'status ' + r.status);
-    // Find group id from home page
-    const home = await GET('/', { cookie: ownerCookie });
+    // Find group id from the groups page
+    const home = await GET('/groups', { cookie: ownerCookie });
     const m = home.body.match(/\/group\/(\d+)/);
     assert(m, 'group id in home page');
     groupId = m[1];
     return true;
+  });
+
+  // ── Study pages ─────────────────────────────────────────────────────────────
+  console.log('\n── Study pages ────────────────────────────────────────');
+
+  let ownerGoalId = null;
+  await test('owner creates a goal', async () => {
+    const r = await POST('/api/goals', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { title: 'sec goal', tasks: ['a', 'b'] },
+    });
+    assert(r.status === 201, 'status ' + r.status);
+    ownerGoalId = r.json.goal.id;
+    return true;
+  });
+
+  await test('study home loads for owner', async () => {
+    const r = await GET('/study', { cookie: ownerCookie });
+    return r.status === 200 && r.body.includes('Study');
+  });
+
+  await test('study home requires login', async () => {
+    const r = await GET('/study');
+    return r.status === 302 && r.headers.location === '/login';
+  });
+
+  await test('owner can open their goal page', async () => {
+    const r = await GET('/study/goal/' + ownerGoalId, { cookie: ownerCookie });
+    return r.status === 200;
+  });
+
+  await test("outsider cannot open another user's goal page", async () => {
+    const r = await GET('/study/goal/' + ownerGoalId, { cookie: outsiderCookie });
+    return r.status === 404;
+  });
+
+  await test('goal page requires login', async () => {
+    const r = await GET('/study/goal/' + ownerGoalId);
+    return r.status === 302 && r.headers.location === '/login';
   });
 
   // ── outsider tests ─────────────────────────────────────────────────────────
@@ -299,6 +341,18 @@ async function main() {
     const r = await POST('/group/' + groupId + '/start', { cookie: memberCookie });
     // Should either succeed (200) or reject (400 already studying / 403 not member)
     return r.status !== 403;
+  });
+
+  await test('pages use a referrer policy that keeps Origin on form POSTs', async () => {
+    // A "no-referrer" policy makes browsers send `Origin: null` on native
+    // form POSTs (login etc.), which the CSRF check rejects.
+    const r = await GET('/login');
+    return r.headers['referrer-policy'] === 'strict-origin-when-cross-origin';
+  });
+
+  await test('POST with Origin: null is rejected', async () => {
+    const r = await POST('/login', { body: { username: 'nobody_' + RND, password: 'wrong' }, origin: 'null' });
+    return r.status === 403;
   });
 
   // Stop if started
