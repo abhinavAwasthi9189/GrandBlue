@@ -119,6 +119,8 @@ fastify.register(require('./groups'));
 fastify.register(require('./study'), { sessionStore, cookieSigner });
 fastify.register(require('./goals'));
 fastify.register(require('./studyPages'));
+// Run engine routes (settings, summary, run) + the once-a-second background job.
+fastify.register(require('./studyRuns'));
 fastify.register(require('./history'));
 fastify.register(require('./push'));
 

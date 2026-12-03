@@ -1,6 +1,7 @@
 const IST_OFFSET = 5.5 * 60 * 60 * 1000;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const { GROUP_COLORS } = require('./colors');
+const runEngine = require('./runEngine');
 
 function getWeekStartIST(nowMs = Date.now()) {
   const ist = new Date(nowMs + IST_OFFSET);
@@ -40,6 +41,8 @@ function getMemberState(db, userId) {
   ).get(userId);
   const nowMs = Date.now();
   const fallbackNowMs = active ? active.start_ms : nowMs;
+  // Run fields other group members may see. Never goal or task names.
+  const run = runEngine.publicRunState(db, userId);
   return {
     userId: user.id,
     username: user.username,
@@ -50,6 +53,11 @@ function getMemberState(db, userId) {
     lastEndMs: last ? last.end_ms : null,
     weekTotalMs: weekTotalForUser(db, userId, getWeekStartIST(nowMs), fallbackNowMs),
     todayMs: weekTotalForUser(db, userId, getDayStartIST(nowMs), fallbackNowMs),
+    mode: run ? run.mode : null,
+    run_state: run ? run.run_state : null,
+    session_no: run ? run.session_no : null,
+    sessions_total: run ? run.sessions_total : null,
+    phase_ends_ms: run ? run.phase_ends_ms : null,
   };
 }
 

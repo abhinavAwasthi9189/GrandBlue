@@ -1,5 +1,7 @@
 const rateLimit = require('./rateLimit');
 const { GOAL_COLUMNS, TASK_COLUMNS, getGoal } = require('./goalData');
+const runEngine = require('./runEngine');
+const live = require('./live');
 
 // Limits from the study spec (enforced here, never only in the UI).
 const MAX_ACTIVE_GOALS = 50;
@@ -33,6 +35,14 @@ module.exports = async function (fastify, opts) {
       return false;
     }
     return true;
+  }
+
+  // A run can be affected when its goal's tasks or the goal itself change
+  // (a task ticked/deleted, or the goal archived/deleted). Tell the user's
+  // group and own WebSockets.
+  function afterRunChange(userId) {
+    live.broadcastUser(db, userId);
+    live.broadcastUserRun(db, userId);
   }
 
   // ── Goals ──────────────────────────────────────────────────────────────────
@@ -142,7 +152,10 @@ module.exports = async function (fastify, opts) {
     if (body.archived !== undefined) {
       const archived = !!body.archived;
       if (archived && !goal.archived_at) {
-        db.prepare('UPDATE goals SET archived_at = ? WHERE id = ?').run(Date.now(), id);
+        const now = Date.now();
+        db.prepare('UPDATE goals SET archived_at = ? WHERE id = ?').run(now, id);
+        // Archiving a goal with an active run ends the run.
+        if (runEngine.onGoalRemoved(db, userId, id, now)) afterRunChange(userId);
       } else if (!archived && goal.archived_at) {
         db.prepare('UPDATE goals SET archived_at = NULL WHERE id = ?').run(id);
       }
@@ -156,6 +169,11 @@ module.exports = async function (fastify, opts) {
     { const r = goalWriteRL(req, reply); if (r !== true) return r; }
 
     const id = toId(req.params.id);
+    // Deleting a goal with an active run ends the run first (the goal's tasks
+    // cascade, and the run's goal_id would become NULL).
+    if (id && runEngine.onGoalRemoved(db, req.session.userId, id, Date.now())) {
+      afterRunChange(req.session.userId);
+    }
     const info = id
       ? db.prepare('DELETE FROM goals WHERE id = ? AND user_id = ?').run(id, req.session.userId)
       : { changes: 0 };
@@ -216,6 +234,9 @@ module.exports = async function (fastify, opts) {
     if (body.done !== undefined) {
       db.prepare('UPDATE tasks SET done_at_ms = ? WHERE id = ?')
         .run(body.done ? Date.now() : null, id);
+      // Ticking the current task during a run moves the run to the next one
+      // (or ends it with goal_done when none is left).
+      if (runEngine.reconcileRun(db, userId, Date.now())) afterRunChange(userId);
     }
     if (body.move !== undefined) {
       if (body.move !== 'up' && body.move !== 'down') {
@@ -251,6 +272,9 @@ module.exports = async function (fastify, opts) {
       ).run(id, req.session.userId)
       : { changes: 0 };
     if (info.changes === 0) return reply.code(404).send({ ok: false, error: 'not found' });
+
+    // Deleting the current task during a run moves the run to the next one.
+    if (runEngine.reconcileRun(db, req.session.userId, Date.now())) afterRunChange(req.session.userId);
 
     return reply.send({ ok: true });
   });

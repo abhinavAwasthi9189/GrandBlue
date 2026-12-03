@@ -1,5 +1,125 @@
 # STATUS — Study session lifetime rework
 
+## Study step 3 — run engine, settings/summary APIs, group delegation, background job (2026-12-05)
+
+Step 3 of the Study tab: **no screens**. The Pomodoro/marathon state machine, the
+time accounting, the settings and summary APIs, the group-page delegation and
+the once-a-second background job.
+
+### The engine (new file `server/runEngine.js`)
+- All the time logic lives here and every function takes `now` (ms) as an
+  argument, so tests can fake the clock. Route handlers stay thin.
+- `createRun` (pomodoro or marathon; with a goal + unchecked task of that goal,
+  or neither for a quick run), `startRun` (begin / resume / next phase),
+  `pauseRun`, `taskFinished`, `skipTask`, `switchTask`, `undo`, `quitRun`.
+- `advanceRuns(db, now)` advances every running phase whose `phase_ends_ms` has
+  passed and ends runs that hit the idle rule. `reconcileRun` and
+  `onGoalRemoved` are hooks for checklist ticks/deletes and goal archive/delete.
+- Pomodoro rules exactly as specified: nothing starts by itself; a phase end
+  goes to `waiting`; long break after every N-th focus; the last focus ends the
+  run with `sessions_done`; skipped tasks come back after the others; task
+  finished moves to the next unchecked task; ends on `goal_done`,
+  `sessions_done`, `quit`, `idle` or `goal_removed`.
+- A marathon has no phases, sessions or settings, starts running the moment it
+  is created, and is a stopwatch (counts up). Ticking its last unchecked task
+  ends it with `goal_done`.
+- A run only ever uses the goal's unchecked tasks, in list order, wrapping.
+  Starting on a goal with no unchecked tasks is rejected.
+- **Time accounting:** each focus stretch is a `sessions` row with `run_id`,
+  `goal_id`, `task_id`, `kind` (`focus`/`marathon`) and `completed` (1 only when
+  a Pomodoro focus ran to its natural end). Pause closes the row, resume opens a
+  new one. A phase end closes the row at exactly `phase_ends_ms`. A task change
+  closes and reopens at the same instant, so there is no gap. Breaks, pauses and
+  waiting are never counted.
+
+### Routes (new file `server/studyRuns.js`)
+- `GET`/`PUT /api/study/settings` with the defaults and ranges from the spec,
+  validated on the server. `GET /api/study/summary` (today, this week,
+  Pomodoros completed this week, tasks done this week, goals finished).
+- `GET /api/study/run` (current run or `null`, with `server_now_ms` and
+  `version`; a goal run includes the unchecked tasks in run order).
+- `POST /api/study/run` and `/start`, `/pause`, `/task-finished`, `/skip-task`,
+  `/switch-task`, `/undo`, `/quit`. Every action takes the `version` it saw and
+  answers **409** when it is stale, so a double tap cannot act twice.
+- Rate limits per user on every write, with a tighter one on run start.
+
+### Group page delegation (`server/study.js`)
+- `POST /group/:id/start` now creates a **quick marathon run** through the
+  engine; if a run is already active it answers **409 `run_active`** so the UI
+  can ask "End the current one?". `POST /group/:id/stop` behaves like **Quit**
+  (ends at once, no confirmation, keeps the time studied so far and the old
+  `endMs` handling). `/heartbeat` is unchanged.
+- The group WebSocket `state`/`update` messages now carry `mode`, `run_state`
+  (`focus`, `break`, `paused`, `waiting`, `marathon`, `marathon_paused`),
+  `session_no`, `sessions_total` and `phase_ends_ms`. **Never goal or task
+  names**; only members of the same group get them.
+- The user's own WebSocket connections get a `run_update` event (this one may
+  include goal/task names).
+
+### Background job
+- A job every second runs `advanceRuns(Date.now())` and broadcasts the change.
+  A first tick runs at startup, so phases that ended while the server was down
+  are advanced then, with their sessions closed at the original end time. Runs
+  live only in the database, so they survive a restart.
+- There is a clear no-op hook `onPhaseEnd` where Study step 6 will send Web Push
+  (`notified_key = run_id:phase_index`). Nothing is sent yet.
+
+### Other changes
+- `server/live.js` (new) — the WebSocket fan-out (`broadcast`,
+  `broadcastUser`, `broadcastUserRun`) moved out of `study.js` into a shared
+  module. Fastify plugins are encapsulated, so decorators added inside
+  `study.js` were not visible to sibling plugins; a plain module fixes that.
+- `server/studyState.js` — `getMemberState` now includes the run fields above.
+- `server/goals.js` — ticking/deleting a task during a run reconciles the run
+  (moves to the next unchecked task, or ends with `goal_done`); archiving or
+  deleting a goal ends its run with `goal_removed`.
+- `server/db.js` — additive migration adds `study_runs.undo_json` (the one-level
+  Undo slot) and converts any session left open at upgrade time into a quick
+  marathon run, so nothing is lost. Safe to re-run.
+- `server/index.js` — registers `studyRuns`.
+
+### Data note
+- The spec's `study_runs` column list did not include an Undo slot, so one extra
+  nullable column `undo_json TEXT NOT NULL DEFAULT ''` was added. It is
+  additive and stores only the last task-finished/skip for the 5-second Undo
+  toast. `SECURITY.md` still does not exist; the new routes are covered in
+  `scripts/test-runs.js`.
+
+### Tests
+- `scripts/test-runs.js` (new) — 37 checks. The first half drives the engine
+  directly with a **fake clock** against a throw-away copy of the schema: full
+  2-session cycle, long break after N, pause/resume accounting, waiting time not
+  counted, partial focus kept on quit, no heartbeat needed, a phase ending while
+  "the phone is asleep", end by sessions, end by the last task, skip rotation,
+  undo, quick Pomodoro and quick marathon, a goal marathon with task-finished /
+  skip / pause / last task, quit leaving tasks untouched, a restarted goal run
+  using only unchecked tasks, a task change with no gap, a task ticked from the
+  checklist mid-run, the second-run conflict, stale-version 409 and double taps,
+  idle end for paused and waiting, a restart mid-run, the group state fields (and
+  no names), and another user being unable to touch the run. The second half
+  checks the routes, the 409s, cross-user access, the group WebSocket fields and
+  the group page's start/stop delegation over HTTP/WS.
+- `node scripts/test-goals.js` → **31 passed, 0 failed** (unchanged).
+- `node scripts/security-test.js` → **41 passed, 0 failed** (unchanged).
+
+### How to test by hand
+1. Restart the app: `sudo systemctl restart abs` (or `node server/index.js`).
+2. `node scripts/test-runs.js http://127.0.0.1:3000` → expect `37 passed, 0 failed`.
+3. `node scripts/test-goals.js` and `node scripts/security-test.js` → still green.
+4. With a session cookie, try the API, e.g.
+   - `curl -s localhost:3000/api/study/settings`
+   - `curl -s -X PUT localhost:3000/api/study/settings -H 'content-type: application/json' --data '{"focus_min":30}'`
+   - `curl -s -X POST localhost:3000/api/study/run -H 'content-type: application/json' --data '{"mode":"marathon"}'`
+   - `curl -s localhost:3000/api/study/run` (note `version`), then
+     `curl -s -X POST localhost:3000/api/study/run/pause -H 'content-type: application/json' --data '{"version":N}'`.
+     Posting the same `version` again answers **409**.
+   - `curl -s localhost:3000/api/study/summary`
+5. Group page: tap Start on a group page → a quick marathon run starts. Open
+   `/api/study/run` and see `mode: "marathon", status: "running"`. Tap Start
+   again → 409 `run_active`. Tap Stop → the run ends with `end_reason: "quit"`.
+   In a second browser, the group live list shows the runner as "Studying" and
+   never shows goal or task names.
+
 ## Hotfix — login broken on the public URL (CSRF + Referrer-Policy) (2026-12-05)
 
 **Symptom:** after the server restarted, logging in from a browser at

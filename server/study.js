@@ -1,6 +1,8 @@
 const { WebSocketServer } = require('ws');
 const { getWeekStartIST, WEEK_MS, getMemberState, isActiveMember, getActiveMembers } = require('./studyState');
 const { GROUP_COLORS } = require('./colors');
+const runEngine = require('./runEngine');
+const live = require('./live');
 
 const MAX_SESSION_MS = (parseFloat(process.env.MAX_SESSION_HOURS) || 6) * 3600000;
 const CLEANUP_INTERVAL = 60 * 1000;
@@ -9,7 +11,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 module.exports = async function (fastify, opts) {
   const db = fastify.db;
   const wss = new WebSocketServer({ noServer: true });
-  const connections = new Map();
   const userConnCount = new Map();
   const userDisconnectedAt = new Map();
 
@@ -58,8 +59,7 @@ module.exports = async function (fastify, opts) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.userId = session.userId;
         ws.groupId = groupId;
-        if (!connections.has(groupId)) connections.set(groupId, new Set());
-        connections.get(groupId).add(ws);
+        live.addConnection(ws);
         userConnCount.set(session.userId, (userConnCount.get(session.userId) || 0) + 1);
         userDisconnectedAt.delete(session.userId);
         ws.send(JSON.stringify(Object.assign({
@@ -70,8 +70,7 @@ module.exports = async function (fastify, opts) {
           })),
         }, statePayload(db))));
         ws.on('close', () => {
-          const set = connections.get(groupId);
-          if (set) { set.delete(ws); if (set.size === 0) connections.delete(groupId); }
+          live.removeConnection(ws);
           const cnt = userConnCount.get(ws.userId) || 0;
           if (cnt <= 1) {
             userConnCount.delete(ws.userId);
@@ -86,45 +85,29 @@ module.exports = async function (fastify, opts) {
     });
   });
 
-  function broadcast(groupId, message) {
-    const set = connections.get(groupId);
-    if (!set) return;
-    const data = JSON.stringify(Object.assign(message, statePayload(db)));
-    for (const ws of set) if (ws.readyState === 1) ws.send(data);
-  }
+  // The fan-out itself lives in server/live.js so sibling plugins can reach it.
+  fastify.decorate('broadcastToGroup', (groupId, message) => live.broadcast(groupId, message));
 
-  fastify.decorate('broadcastToGroup', broadcast);
-
-  function broadcastUser(userId) {
-    const groups = db.prepare(
-      "SELECT m.group_id, m.color_index FROM memberships m WHERE m.user_id = ? AND m.status = 'active'"
-    ).all(userId);
-    const state = getMemberState(db, userId);
-    for (const g of groups) {
-      const payload = Object.assign({
-        type: 'update',
-        member: Object.assign({}, state, {
-          color: GROUP_COLORS[g.color_index] || GROUP_COLORS[0],
-        }),
-      }, statePayload(db));
-      broadcast(g.group_id, payload);
-    }
-  }
-
+  // The group page's Start/Stop are the same engine as the Study tab: Start is
+  // a quick marathon, Stop behaves like Quit. The URLs and responses are kept.
   fastify.post('/group/:id/start', async (req, reply) => {
     const groupId = Number(req.params.id);
     if (!isActiveMember(db, groupId, req.session.userId)) {
       return reply.code(403).send({ ok: false });
     }
     const now = Date.now();
-    db.prepare(
-      'UPDATE sessions SET end_ms = ? WHERE user_id = ? AND end_ms IS NULL'
-    ).run(now, req.session.userId);
-    db.prepare(
-      'INSERT INTO sessions (user_id, start_ms, end_ms, last_heartbeat_ms) VALUES (?, ?, NULL, ?)'
-    ).run(req.session.userId, now, now);
-    broadcastUser(req.session.userId);
-    return reply.send({ ok: true, startMs: now });
+    const res = runEngine.createRun(db, req.session.userId, { mode: 'marathon' }, now);
+    if (!res.ok) {
+      // A run is already active: the UI can ask "End the current one?".
+      return reply.code(res.status || 400).send({
+        ok: false,
+        error: res.error === 'run_active' ? 'run_active' : res.error,
+        run: res.run || null,
+      });
+    }
+    live.broadcastUser(db, req.session.userId);
+    live.broadcastUserRun(db, req.session.userId);
+    return reply.send({ ok: true, startMs: now, run: res.run });
   });
 
   fastify.post('/group/:id/stop', async (req, reply) => {
@@ -132,20 +115,24 @@ module.exports = async function (fastify, opts) {
     if (!isActiveMember(db, groupId, req.session.userId)) {
       return reply.code(403).send({ ok: false });
     }
-    const session = db.prepare(
-      'SELECT start_ms FROM sessions WHERE user_id = ? AND end_ms IS NULL'
-    ).get(req.session.userId);
-    if (!session) return reply.code(400).send({ ok: false, error: 'not studying' });
+    const run = runEngine.getActiveRun(db, req.session.userId);
+    if (!run) return reply.code(400).send({ ok: false, error: 'not studying' });
+
     const now = Date.now();
     let endMs = req.body && req.body.endMs ? parseInt(req.body.endMs, 10) : now;
     if (isNaN(endMs) || endMs > now) endMs = now;
-    const minEndMs = session.start_ms + 60000;
+    // Keep the old guard: an end time before the current stretch's start + 1
+    // minute is ignored and "now" is used instead.
+    const open = db.prepare(
+      'SELECT start_ms FROM sessions WHERE user_id = ? AND end_ms IS NULL'
+    ).get(req.session.userId);
+    const minEndMs = (open ? open.start_ms : now) + 60000;
     if (endMs < minEndMs) endMs = now;
-    db.prepare(
-      'UPDATE sessions SET end_ms = ? WHERE user_id = ? AND end_ms IS NULL'
-    ).run(endMs, req.session.userId);
-    broadcastUser(req.session.userId);
-    return reply.send({ ok: true });
+
+    const res = runEngine.quitRun(db, req.session.userId, null, now, { endMs });
+    live.broadcastUser(db, req.session.userId);
+    live.broadcastUserRun(db, req.session.userId);
+    return reply.send({ ok: true, run: res.run });
   });
 
   fastify.post('/group/:id/heartbeat', async (req, reply) => {
@@ -240,7 +227,10 @@ module.exports = async function (fastify, opts) {
           'UPDATE sessions SET end_ms = ? WHERE user_id = ? AND end_ms IS NULL'
         ).run(endMs, userId);
         if (info.changes > 0) {
-          broadcastUser(userId);
+          // A marathon has no phase end, so also end its run at the same time.
+          runEngine.endForMaxSession(db, userId, endMs);
+          live.broadcastUser(db, userId);
+          live.broadcastUserRun(db, userId);
           fastify.log.info('closed session for user %d (disconnected > MAX_SESSION_HOURS)', userId);
         }
         userDisconnectedAt.delete(userId);

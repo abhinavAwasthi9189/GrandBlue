@@ -142,6 +142,7 @@ db.exec(`
     focus_done INTEGER NOT NULL DEFAULT 0,
     settings_json TEXT NOT NULL DEFAULT '',
     skipped_json TEXT NOT NULL DEFAULT '',
+    undo_json TEXT NOT NULL DEFAULT '',
     notified_key TEXT,
     version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
@@ -189,5 +190,29 @@ for (const col of [
 }
 
 db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_run ON sessions(run_id)');
+
+// Migration: add the one-level Undo slot to study_runs (additive, safe to re-run).
+try { db.exec("ALTER TABLE study_runs ADD COLUMN undo_json TEXT NOT NULL DEFAULT ''"); } catch (e) {}
+
+// Migration: convert any session left open at upgrade time into a quick
+// marathon run, so an in-progress session is not lost (Study step 3).
+// Only runs when the session has no run and the user has no active run yet.
+const orphanSessions = db.prepare(`
+  SELECT s.id, s.user_id, s.start_ms FROM sessions s
+  WHERE s.end_ms IS NULL AND s.run_id IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM study_runs r WHERE r.user_id = s.user_id AND r.ended_at IS NULL
+    )
+`).all();
+for (const s of orphanSessions) {
+  const info = db.prepare(`
+    INSERT INTO study_runs
+      (user_id, goal_id, task_id, mode, status, phase, phase_index, phase_started_ms,
+       phase_ends_ms, remaining_ms, focus_done, settings_json, skipped_json, version, created_at)
+    VALUES (?, NULL, NULL, 'marathon', 'running', 'focus', 0, ?, NULL, NULL, 0, '', '[]', 1, ?)
+  `).run(s.user_id, s.start_ms, s.start_ms);
+  db.prepare('UPDATE sessions SET run_id = ?, kind = ? WHERE id = ?')
+    .run(info.lastInsertRowid, 'marathon', s.id);
+}
 
 module.exports = db;
