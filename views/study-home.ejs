@@ -37,12 +37,12 @@ var filterDefs = [
     <button class="quick-start-btn" id="quick-pomodoro" type="button">
       <span class="quick-start-icon">⏱</span>
       <span class="quick-start-label">Pomodoro</span>
-      <span class="quick-start-sub">Focus timer · coming soon</span>
+      <span class="quick-start-sub">Focus timer</span>
     </button>
     <button class="quick-start-btn" id="quick-marathon" type="button">
       <span class="quick-start-icon">▶</span>
       <span class="quick-start-label">Marathon</span>
-      <span class="quick-start-sub">Open stopwatch · coming soon</span>
+      <span class="quick-start-sub">Open stopwatch</span>
     </button>
   </div>
 
@@ -140,13 +140,71 @@ var filterDefs = [
       setTimeout(function() { el.remove(); }, 2500);
     }
 
-    // Quick start buttons are stubs until Study step 3 ships timers.
+    // Quick start: Pomodoro creates a run and opens the screen in Ready.
     document.getElementById('quick-pomodoro').addEventListener('click', function() {
-      toast('Pomodoro is coming soon');
+      window.absStartRun({ mode: 'pomodoro' }).catch(function(e) { toast(e.message || 'Could not start', true); });
     });
     document.getElementById('quick-marathon').addEventListener('click', function() {
-      toast('Marathon is coming soon');
+      toast('Marathon is not available yet');
     });
+
+    // ---- Active-run banner ----
+    var banner = document.getElementById('run-banner');
+    var bannerRun = null;
+    var bannerServerNowMs = 0, bannerServerNowAt = 0;
+
+    function fmtClock(ms) {
+      ms = Math.max(0, ms);
+      var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+      if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+      return m + ':' + String(sec).padStart(2, '0');
+    }
+    function bannerNow() { return bannerServerNowMs + (Date.now() - bannerServerNowAt); }
+
+    function drawBanner() {
+      if (!bannerRun) { banner.style.display = 'none'; return; }
+      var label;
+      if (bannerRun.mode === 'marathon') {
+        var elapsed = (bannerRun.elapsed_ms || 0) + (bannerRun.status === 'running' ? Math.max(0, bannerNow() - bannerRun.server_now_ms) : 0);
+        label = 'Marathon · ' + (bannerRun.status === 'paused' ? 'paused' : fmtClock(elapsed));
+      } else {
+        var state;
+        if (bannerRun.status === 'ready') state = 'Ready';
+        else if (bannerRun.status === 'running') state = bannerRun.phase === 'focus' ? 'Focus' : (bannerRun.phase === 'short_break' ? 'Short break' : 'Long break');
+        else if (bannerRun.status === 'paused') state = 'Paused';
+        else state = 'Waiting';
+        var rem = (bannerRun.status === 'running' && bannerRun.phase_ends_ms)
+          ? Math.max(0, bannerRun.phase_ends_ms - bannerNow())
+          : (bannerRun.remaining_ms || 0);
+        label = 'Pomodoro · ' + state + ' · ' + fmtClock(rem) + (bannerRun.status === 'running' || bannerRun.status === 'paused' ? ' left' : '');
+      }
+      banner.innerHTML = '';
+      var text = document.createElement('span');
+      text.textContent = label;
+      var hint = document.createElement('span');
+      hint.textContent = 'Open';
+      hint.style.cssText = 'color:var(--accent);font-weight:600';
+      banner.appendChild(text);
+      banner.appendChild(hint);
+      banner.style.display = 'flex';
+      banner.onclick = function() { window.location.href = '/study/run'; };
+    }
+
+    function loadBanner() {
+      fetch('/api/study/run', { headers: { 'Accept': 'application/json' } })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          bannerServerNowMs = d.server_now_ms;
+          bannerServerNowAt = Date.now();
+          bannerRun = d.run;
+          drawBanner();
+        })
+        .catch(function() {});
+    }
+    loadBanner();
+    setInterval(function() { if (document.visibilityState === 'visible') loadBanner(); }, 15000);
+    setInterval(function() { if (bannerRun) drawBanner(); }, 1000);
+    document.addEventListener('visibilitychange', function() { if (document.visibilityState === 'visible') loadBanner(); });
 
     // ---- New goal sheet ----
     var dialog = document.getElementById('new-goal-dialog');

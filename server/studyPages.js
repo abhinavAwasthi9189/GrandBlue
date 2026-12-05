@@ -6,6 +6,7 @@
 
 const { getGoal, getTasks, listGoals, statusCounts } = require('./goalData');
 const studyState = require('./studyState');
+const runEngine = require('./runEngine');
 
 const STATUSES = ['all', 'to_start', 'ongoing', 'finished', 'archived'];
 
@@ -61,6 +62,24 @@ module.exports = async function (fastify, opts) {
       session: req.session,
       goal,
       pendingInviteCount: pendingInviteCount(db, userId),
+    });
+  });
+
+  // The run screen (Pomodoro, and the marathon in step 5). Full screen, no tab
+  // bar. The client keeps it in sync with GET /api/study/run.
+  fastify.get('/study/run', async (req, reply) => {
+    if (!req.session.userId) return reply.redirect('/login');
+
+    const userId = req.session.userId;
+    const now = Date.now();
+    const run = runEngine.getActiveRun(db, userId);
+
+    return reply.view('study-run', {
+      session: req.session,
+      run: runEngine.runView(db, run, now),
+      settings: runEngine.getSettings(db, userId),
+      defaults: runEngine.DEFAULTS,
+      ranges: runEngine.RANGES,
     });
   });
 };

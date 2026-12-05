@@ -575,6 +575,22 @@ async function engineTests() {
     return true;
   });
 
+  await test('the run view reports focus_ms and tasks finished', () => {
+    const uid = newUser();
+    const gid = insertGoal(uid, 'View fields');
+    insertTask(gid, uid, 'A', 0);
+    insertTask(gid, uid, 'B', 1);
+    let now = NOW;
+    let res = runEngine.createRun(db, uid, { mode: 'marathon', goalId: gid }, now);
+    assert(res.run.focus_ms === 0, 'focus_ms starts at 0');
+    assert(res.run.tasks_finished === 0, 'tasks_finished starts at 0');
+    now += 5 * MIN;
+    res = runEngine.taskFinished(db, uid, res.run.version, now);
+    assert(res.run.focus_ms === 5 * MIN, 'focus_ms 5m, got ' + res.run.focus_ms);
+    assert(res.run.tasks_finished === 1, 'tasks_finished 1, got ' + res.run.tasks_finished);
+    return true;
+  });
+
   await test('another user cannot touch the run', () => {
     const a = newUser();
     const b = newUser();
@@ -788,6 +804,11 @@ async function httpTests() {
     assert(r.status === 200 && r.json.run.end_reason === 'quit', 'quit ok');
     const g = await req('GET', '/api/goals/' + goalId, { cookie: cookieA });
     assert(g.json.goal.tasks[0].done_at_ms == null, 'task still unchecked after quit');
+    // GET /api/study/run returns the just-ended run as last_run so the screen
+    // can still show its summary.
+    const after = await req('GET', '/api/study/run', { cookie: cookieA });
+    assert(after.json.run === null, 'no active run after quit');
+    assert(after.json.last_run && after.json.last_run.end_reason === 'quit', 'last_run present after quit');
     return true;
   });
 

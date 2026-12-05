@@ -139,8 +139,17 @@ module.exports = async function (fastify, opts) {
   fastify.get('/api/study/run', async (req, reply) => {
     if (!requireUser(req, reply)) return;
     const now = Date.now();
-    const run = runEngine.getActiveRun(db, req.session.userId);
-    return reply.send({ ok: true, run: runEngine.runView(db, run, now), server_now_ms: now });
+    const userId = req.session.userId;
+    const run = runEngine.getActiveRun(db, userId);
+    // When there is no active run, also hand back the run that just ended (if
+    // any), so the screen can show its summary after a background ending.
+    const lastRun = run ? null : runEngine.getRecentlyEndedRun(db, userId, now - 10 * 60 * 1000);
+    return reply.send({
+      ok: true,
+      run: runEngine.runView(db, run, now),
+      last_run: runEngine.runView(db, lastRun, now),
+      server_now_ms: now,
+    });
   });
 
   // Create: pomodoro or marathon, with a goal + unchecked task, or neither.

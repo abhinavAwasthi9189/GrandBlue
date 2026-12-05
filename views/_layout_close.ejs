@@ -80,6 +80,67 @@
 
   // Expose for page scripts to call
   window.absMiniTimer = { show: showMiniTimer, hide: hideMiniTimer, stop: stopSession };
+
+  // A small promise-based confirm dialog that matches the app style.
+  function absConfirm(message, confirmLabel, danger) {
+    return new Promise(function(resolve) {
+      var ov = document.createElement('div');
+      ov.className = 'dialog-overlay';
+      ov.style.display = 'flex';
+      var card = document.createElement('div');
+      card.className = 'dialog-content';
+      var msg = document.createElement('p');
+      msg.textContent = message;
+      msg.style.cssText = 'color:var(--text-secondary);font-size:var(--font-sm);margin:0';
+      var actions = document.createElement('div');
+      actions.className = 'dialog-actions';
+      var cancel = document.createElement('button');
+      cancel.className = 'btn btn-secondary'; cancel.type = 'button'; cancel.textContent = 'Cancel';
+      var ok = document.createElement('button');
+      ok.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
+      ok.type = 'button'; ok.textContent = confirmLabel || 'OK';
+      function done(v) { ov.remove(); resolve(v); }
+      cancel.addEventListener('click', function() { done(false); });
+      ok.addEventListener('click', function() { done(true); });
+      ov.addEventListener('click', function(e) { if (e.target === ov) done(false); });
+      actions.appendChild(cancel); actions.appendChild(ok);
+      card.appendChild(msg); card.appendChild(actions);
+      ov.appendChild(card);
+      document.body.appendChild(ov);
+    });
+  }
+  window.absConfirm = absConfirm;
+
+  // Create a run, then open the run screen. If a run is already active, ask to
+  // end it first. Used by the Study home and the goal page.
+  function absStartRun(opts) {
+    var body = { mode: opts.mode };
+    if (opts.goalId) body.goal_id = opts.goalId;
+    if (opts.taskId) body.task_id = opts.taskId;
+    return fetch('/api/study/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+      .then(function(r) { return r.json().then(function(d) { return { status: r.status, d: d }; }); })
+      .then(function(res) {
+        if (res.status === 201) { window.location.href = '/study/run'; return; }
+        if (res.status === 409 && res.d.error === 'run_active') {
+          return absConfirm('You already have a session going. End it and start this one?', 'End & start', true)
+            .then(function(ok) {
+              if (!ok) return;
+              var v = res.d.run ? res.d.run.version : null;
+              return fetch('/api/study/run/quit', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ version: v }),
+              }).then(function() { return absStartRun(opts); });
+            });
+        }
+        throw new Error((res.d && res.d.error) || 'Could not start the session');
+      });
+  }
+  window.absStartRun = absStartRun;
 })();
 </script>
 </body>

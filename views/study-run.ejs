@@ -1,0 +1,695 @@
+<%
+// Full-screen run screen (Pomodoro now; the marathon reuses the same template
+// in step 5). No tab bar. The client keeps it in sync with GET /api/study/run.
+//
+// Everything is drawn from the server clock: the client stores the last
+// `server_now_ms` it saw and corrects for how long ago that was.
+function jsonForScript(v) {
+  return JSON.stringify(v === undefined ? null : v).replace(/</g, '\\u003c');
+}
+var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Long break' };
+%><!DOCTYPE html>
+<html lang="en">
+<head>
+<%- include('_head') %>
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/app.css">
+<title>GrandBlue - Focus</title>
+</head>
+<body class="run-screen-body">
+
+<div class="run-screen" id="run-screen">
+  <header class="run-top">
+    <a class="btn-back" id="run-back" href="/study" aria-label="Back" style="font-size:1.3rem;text-decoration:none;color:var(--text-secondary)">←</a>
+    <button class="btn btn-danger btn-sm" id="quit-btn" type="button">Quit</button>
+  </header>
+
+  <div class="run-left">
+    <!-- What you are working on. Tapping opens "Tasks left" (goal runs only). -->
+    <div class="run-work-box" id="work-box" role="button" tabindex="0" aria-label="Tasks left">
+      <span class="run-goal-name" id="goal-name"></span>
+      <span class="run-task-name" id="task-name"></span>
+      <span class="run-tasks-left" id="tasks-left-count"></span>
+      <button class="run-gear" id="settings-gear" type="button" aria-label="Pomodoro settings">⚙</button>
+    </div>
+  </div>
+
+  <div class="run-right">
+    <!-- Ring + main button -->
+    <div class="run-ring-wrap">
+      <svg class="run-ring" viewBox="0 0 240 240" aria-hidden="true">
+        <circle class="run-ring-track" cx="120" cy="120" r="108"></circle>
+        <circle class="run-ring-progress phase-focus" id="ring-progress" cx="120" cy="120" r="108"></circle>
+      </svg>
+      <button class="run-main-btn" id="main-btn" type="button">Start</button>
+    </div>
+
+    <div class="run-time" id="time">25:00</div>
+    <div class="run-phase" id="phase">Focus</div>
+    <div class="run-dots" id="dots"></div>
+    <div class="run-session-label" id="session-label"></div>
+  </div>
+
+  <div class="run-task-actions" id="task-actions">
+    <button class="btn btn-secondary" id="task-finished" type="button">Task finished</button>
+    <button class="btn btn-secondary" id="skip-task" type="button">Skip task</button>
+  </div>
+
+  <div class="run-empty" id="run-empty" style="display:none">
+    <div class="empty-state-icon">◈</div>
+    <div class="empty-state-title">No active session</div>
+    <div class="empty-state-text" style="margin-bottom:var(--space-lg)">Start a Pomodoro or a Marathon from the Study tab.</div>
+    <a class="btn btn-primary" href="/study">Back to Study</a>
+  </div>
+
+  <div class="reconnecting" id="reconnecting" style="display:none">Reconnecting…</div>
+</div>
+
+<!-- Tasks left sheet -->
+<div class="dialog-overlay" id="tasks-sheet" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title">Tasks left</div>
+      <button class="dialog-close" data-close="tasks-sheet" type="button">✕</button>
+    </div>
+    <div class="tasks-sheet-list" id="tasks-sheet-list"></div>
+  </div>
+</div>
+
+<!-- Settings sheet -->
+<div class="dialog-overlay" id="settings-sheet" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title">Pomodoro settings</div>
+      <button class="dialog-close" data-close="settings-sheet" type="button">✕</button>
+    </div>
+    <div id="settings-steppers"></div>
+    <label class="stepper" for="mute-alerts" style="cursor:pointer">
+      <span class="stepper-label">Mute alerts</span>
+      <input type="checkbox" id="mute-alerts" style="width:24px;height:24px">
+    </label>
+    <div class="field-error" id="settings-error" style="display:none"></div>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" data-close="settings-sheet" type="button">Cancel</button>
+      <button class="btn btn-primary" id="settings-save" type="button">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Quit confirmation -->
+<div class="dialog-overlay" id="quit-dialog" style="display:none">
+  <div class="dialog-content">
+    <div class="dialog-header">
+      <div class="dialog-title">Quit this session?</div>
+      <button class="dialog-close" data-close="quit-dialog" type="button">✕</button>
+    </div>
+    <p style="color:var(--text-secondary);font-size:var(--font-sm)">Time studied so far is kept and finished tasks stay finished.</p>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" id="quit-keep" type="button">Keep going</button>
+      <button class="btn btn-danger" id="quit-confirm" type="button">Quit</button>
+    </div>
+  </div>
+</div>
+
+<!-- End-of-run summary -->
+<div class="celebration-overlay" id="summary" style="display:none">
+  <div class="celebration-card">
+    <div class="celebration-emoji" id="summary-emoji">✅</div>
+    <div class="celebration-title" id="summary-title">Session complete</div>
+    <div class="celebration-meta" id="summary-meta"></div>
+    <button class="btn btn-primary" id="summary-back" type="button" style="margin-top:var(--space-lg);width:100%">Back</button>
+  </div>
+</div>
+
+<!-- Goal complete celebration -->
+<div class="celebration-overlay" id="celebration" style="display:none">
+  <div class="celebration-card">
+    <div class="celebration-emoji">🎉</div>
+    <div class="celebration-title">Goal complete</div>
+    <div class="celebration-goal" id="celebration-goal"></div>
+    <div class="celebration-meta" id="celebration-meta"></div>
+    <button class="btn btn-primary" id="celebration-back" type="button" style="margin-top:var(--space-lg);width:100%">Back</button>
+  </div>
+</div>
+
+<script>
+(function() {
+  'use strict';
+
+  var INITIAL_RUN = <%- jsonForScript(run) %>;
+  var INITIAL_SETTINGS = <%- jsonForScript(settings) %>;
+  var RANGES = <%- jsonForScript(ranges) %>;
+
+  var CIRC = 2 * Math.PI * 108;
+  var STEPPER_DEFS = [
+    { key: 'focus_min', label: 'Focus (min)' },
+    { key: 'short_break_min', label: 'Short break (min)' },
+    { key: 'long_break_min', label: 'Long break (min)' },
+    { key: 'sessions_total', label: 'Sessions' },
+    { key: 'sessions_per_long_break', label: 'Sessions before a long break' },
+  ];
+
+  var run = INITIAL_RUN;
+  var settings = INITIAL_SETTINGS || {};
+  var trackedRunId = run ? run.id : null;
+  var serverNowMs = run ? run.server_now_ms : Date.now();
+  var serverNowAt = Date.now();
+  var connected = true;
+  var busy = false;
+  var wakeLock = null;
+  var overdueSince = 0;
+  var retryTimer = null;
+  var endedHandled = false;
+
+  var els = {};
+  ['run-screen','run-back','quit-btn','work-box','goal-name','task-name','tasks-left-count',
+   'settings-gear','ring-progress','main-btn','time','phase','dots','session-label',
+   'task-actions','task-finished','skip-task','run-empty','reconnecting','tasks-sheet',
+   'tasks-sheet-list','settings-sheet','settings-steppers','settings-save','settings-error',
+   'mute-alerts','quit-dialog','quit-confirm','quit-keep','summary','summary-emoji',
+   'summary-title','summary-meta','summary-back','celebration','celebration-goal',
+   'celebration-meta','celebration-back'].forEach(function(id) {
+    els[id] = document.getElementById(id);
+  });
+
+  // ── clock ──────────────────────────────────────────────────────────────────
+  function serverNow() { return serverNowMs + (Date.now() - serverNowAt); }
+  function syncClock(sn) { if (typeof sn === 'number') { serverNowMs = sn; serverNowAt = Date.now(); } }
+
+  function fmtClock(ms) {
+    ms = Math.max(0, ms);
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var sec = s % 60;
+    if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    return m + ':' + String(sec).padStart(2, '0');
+  }
+  function fmtDur(ms) {
+    ms = Math.max(0, ms);
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    if (h > 0) return h + 'h ' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm';
+    return s + 's';
+  }
+
+  function phaseLengthMs(phase) {
+    if (phase === 'focus') return (settings.focus_min || 25) * 60000;
+    if (phase === 'short_break') return (settings.short_break_min || 5) * 60000;
+    return (settings.long_break_min || 15) * 60000;
+  }
+
+  function remainingMs() {
+    if (!run) return 0;
+    if (run.status === 'running' && run.phase_ends_ms) return Math.max(0, run.phase_ends_ms - serverNow());
+    return Math.max(0, run.remaining_ms || 0);
+  }
+
+  function marathonElapsed() {
+    if (!run) return 0;
+    var base = run.elapsed_ms || 0;
+    if (run.status === 'running') base += Math.max(0, serverNow() - (run.server_now_ms || serverNowMs));
+    return base;
+  }
+
+  // ── rendering ──────────────────────────────────────────────────────────────
+
+  var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Long break' };
+
+  function render() {
+    if (!run) {
+      els['run-screen'].querySelectorAll('.run-work-box, .run-ring-wrap, .run-time, .run-phase, .run-dots, .run-session-label, .run-task-actions').forEach(function(el) {
+        el.style.display = 'none';
+      });
+      els['run-empty'].style.display = 'block';
+      els['quit-btn'].style.display = 'none';
+      els['reconnecting'].style.display = connected ? 'none' : 'block';
+      return;
+    }
+    els['run-empty'].style.display = 'none';
+    els['quit-btn'].style.display = 'inline-flex';
+    els['run-screen'].querySelectorAll('.run-work-box, .run-ring-wrap, .run-time, .run-phase, .run-dots, .run-session-label, .run-task-actions').forEach(function(el) {
+      el.style.display = '';
+    });
+
+    var isMarathon = run.mode === 'marathon';
+    var isGoalRun = !!run.goal;
+
+    // Work box
+    els['goal-name'].textContent = isGoalRun ? run.goal.title : '';
+    els['goal-name'].style.display = isGoalRun ? 'block' : 'none';
+    els['task-name'].textContent = run.task ? run.task.title : 'Free study';
+    var left = run.tasks_left ? run.tasks_left.length : 0;
+    if (isGoalRun && left > 0) {
+      els['tasks-left-count'].textContent = left + ' left';
+      els['tasks-left-count'].style.display = 'block';
+    } else {
+      els['tasks-left-count'].style.display = 'none';
+    }
+    els['settings-gear'].style.display = isMarathon ? 'none' : 'inline-flex';
+
+    // Phase / dots / session label (Pomodoro only)
+    els['phase'].style.display = isMarathon ? 'none' : 'block';
+    els['dots'].style.display = isMarathon ? 'none' : 'flex';
+    els['session-label'].style.display = isMarathon ? 'none' : 'block';
+
+    // Task actions: goal runs only
+    els['task-actions'].style.display = isGoalRun ? 'flex' : 'none';
+
+    // Ring colour by phase
+    var ring = els['ring-progress'];
+    ring.classList.remove('phase-focus', 'phase-short_break', 'phase-long_break');
+    ring.classList.add('phase-' + (isMarathon ? 'focus' : run.phase));
+
+    // Dots
+    if (!isMarathon) {
+      var total = run.sessions_total || 0;
+      var html = '';
+      for (var i = 0; i < total; i++) {
+        var cls = 'run-dot';
+        if (i < run.focus_done) cls += ' done';
+        else if (run.phase === 'focus' && i === run.focus_done) cls += ' current';
+        html += '<span class="' + cls + '"></span>';
+      }
+      els['dots'].innerHTML = html;
+      els['phase'].textContent = PHASE_NAMES[run.phase] || 'Focus';
+      els['session-label'].textContent = 'Session ' + (run.session_no || 1) + ' of ' + (run.sessions_total || 1);
+    }
+
+    // Main button label
+    els['main-btn'].textContent = mainButtonLabel();
+
+    var locked = !connected || busy;
+    els['main-btn'].disabled = locked;
+    els['task-finished'].disabled = locked;
+    els['skip-task'].disabled = locked;
+
+    updateClockUI();
+  }
+
+  function mainButtonLabel() {
+    if (!run) return 'Start';
+    if (run.mode === 'marathon') return run.status === 'running' ? 'Pause' : 'Resume';
+    if (run.status === 'ready') return 'Start';
+    if (run.status === 'running') return 'Pause';
+    if (run.status === 'paused') return 'Resume';
+    if (run.status === 'waiting') return run.phase === 'focus' ? 'Start session' : 'Start break';
+    return 'Start';
+  }
+
+  function ringProgress() {
+    if (!run) return 0;
+    if (run.mode === 'marathon') return ((marathonElapsed() % 60000) / 60000);
+    var length;
+    if (run.status === 'running' && run.phase_ends_ms && run.phase_started_ms) length = run.phase_ends_ms - run.phase_started_ms;
+    else length = phaseLengthMs(run.phase);
+    if (length <= 0) return 0;
+    return Math.max(0, Math.min(1, 1 - remainingMs() / length));
+  }
+
+  function updateClockUI() {
+    if (!run) return;
+    var ring = els['ring-progress'];
+    ring.setAttribute('stroke-dasharray', String(CIRC));
+    ring.setAttribute('stroke-dashoffset', String(CIRC * (1 - ringProgress())));
+
+    if (run.mode === 'marathon') els['time'].textContent = fmtClock(marathonElapsed());
+    else els['time'].textContent = fmtClock(remainingMs());
+  }
+
+  // ── networking ─────────────────────────────────────────────────────────────
+
+  function setConnected(ok) {
+    if (connected === ok) return;
+    connected = ok;
+    els['reconnecting'].style.display = ok ? 'none' : 'block';
+    render();
+  }
+
+  function scheduleRetry() {
+    if (retryTimer) return;
+    retryTimer = setInterval(function() { refresh(); }, 3000);
+  }
+  function stopRetry() { if (retryTimer) { clearInterval(retryTimer); retryTimer = null; } }
+
+  function refresh() {
+    return fetch('/api/study/run', { headers: { 'Accept': 'application/json' } })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        stopRetry();
+        setConnected(true);
+        syncClock(d.server_now_ms);
+        if (d.run) {
+          run = d.run;
+          if (!trackedRunId) trackedRunId = run.id;
+        } else if (d.last_run && trackedRunId && d.last_run.id === trackedRunId) {
+          handleEnded(d.last_run);
+          return;
+        } else {
+          run = null;
+        }
+        render();
+      })
+      .catch(function() { setConnected(false); scheduleRetry(); });
+  }
+
+  // POST an action with the version we saw. 409 means we were stale: refetch.
+  function doAction(path, extra) {
+    if (!run || busy) return Promise.resolve();
+    busy = true;
+    render();
+    var body = Object.assign({ version: run.version }, extra || {});
+    return fetch('/api/study/run/' + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+      .then(function(r) { return r.json().then(function(d) { return { status: r.status, d: d }; }); })
+      .then(function(res) {
+        busy = false;
+        if (res.status === 409) {
+          // Stale: adopt the server's run and redraw.
+          if (res.d && res.d.run) { run = res.d.run; syncClock(res.d.run.server_now_ms); }
+          setConnected(true);
+          render();
+          return;
+        }
+        if (!res.d || !res.d.ok) {
+          toast((res.d && res.d.error) || 'Something went wrong', true);
+          render();
+          return;
+        }
+        setConnected(true);
+        if (res.d.run) { run = res.d.run; syncClock(res.d.run.server_now_ms); }
+        render();
+        afterAction(path, res.d);
+      })
+      .catch(function() {
+        busy = false;
+        setConnected(false);
+        scheduleRetry();
+        render();
+      });
+  }
+
+  function afterAction(path, d) {
+    if (path === 'task-finished') {
+      if (d.ended === 'goal_done') { handleEnded(run); return; }
+      showUndo('Task finished');
+    } else if (path === 'skip-task') {
+      if (d.only_task) toast('This is the only task left', false);
+      else showUndo('Task skipped');
+    }
+    if (run && run.status === 'ended') handleEnded(run);
+  }
+
+  // ── undo toast ─────────────────────────────────────────────────────────────
+  var undoEl = null;
+  function showUndo(msg) {
+    if (undoEl) { undoEl.remove(); undoEl = null; }
+    var el = document.createElement('div');
+    el.className = 'toast';
+    var span = document.createElement('span');
+    span.textContent = msg;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Undo';
+    btn.style.cssText = 'background:none;border:none;color:var(--accent);font-weight:700;cursor:pointer;font-size:var(--font-sm);padding:0 4px';
+    btn.addEventListener('click', function() { el.remove(); undoEl = null; doAction('undo'); });
+    el.appendChild(span);
+    el.appendChild(btn);
+    document.body.appendChild(el);
+    undoEl = el;
+    setTimeout(function() { if (undoEl === el) { el.remove(); undoEl = null; } }, 5000);
+  }
+
+  function toast(msg, isError) {
+    var el = document.createElement('div');
+    el.className = 'toast' + (isError ? ' toast-error' : '');
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(function() { el.remove(); }, 3000);
+  }
+
+  // ── end of run ─────────────────────────────────────────────────────────────
+  function handleEnded(endedRun) {
+    if (endedHandled) return;
+    endedHandled = true;
+    run = endedRun;
+    releaseWakeLock();
+    stopRetry();
+    if (tickTimer) clearInterval(tickTimer);
+    if (pollTimer) clearInterval(pollTimer);
+    if (endedRun.end_reason === 'goal_done') showCelebration(endedRun);
+    else showSummary(endedRun);
+  }
+
+  function showSummary(r) {
+    els['summary-title'].textContent = r.end_reason === 'sessions_done' ? 'All sessions done' : 'Session complete';
+    els['summary-meta'].textContent = fmtDur(r.focus_ms) + ' focused · ' +
+      (r.tasks_finished || 0) + ((r.tasks_finished === 1) ? ' task finished' : ' tasks finished');
+    els['summary'].style.display = 'flex';
+  }
+
+  function showCelebration(r) {
+    els['celebration-goal'].textContent = r.goal ? r.goal.title : '';
+    els['celebration-meta'].textContent = fmtDur(r.focus_ms) + ' focused · ' + (r.tasks_finished || 0) + ' tasks done';
+    els['celebration'].style.display = 'flex';
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) confetti();
+    // Prefer the goal's own totals once they load.
+    if (r.goal && r.goal.id) {
+      fetch('/api/goals/' + r.goal.id, { headers: { 'Accept': 'application/json' } })
+        .then(function(res) { return res.json(); })
+        .then(function(d) {
+          if (d && d.ok && d.goal) {
+            els['celebration-meta'].textContent = fmtDur(d.goal.focus_ms) + ' focused · ' + d.goal.done_count + ' tasks done';
+          }
+        })
+        .catch(function() {});
+    }
+  }
+
+  function confetti() {
+    var colors = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#38bdf8'];
+    for (var i = 0; i < 70; i++) {
+      var p = document.createElement('div');
+      p.className = 'confetti-piece';
+      p.style.left = (Math.random() * 100) + 'vw';
+      p.style.background = colors[i % colors.length];
+      p.style.animationDelay = (Math.random() * 0.6) + 's';
+      p.style.animationDuration = (1.6 + Math.random() * 1.4) + 's';
+      document.body.appendChild(p);
+      (function(el) { setTimeout(function() { el.remove(); }, 3800); })(p);
+    }
+  }
+
+  // ── wake lock ──────────────────────────────────────────────────────────────
+  function requestWakeLock() {
+    if (!('wakeLock' in navigator)) return;
+    if (wakeLock) return;
+    try {
+      navigator.wakeLock.request('screen').then(function(lock) { wakeLock = lock; }).catch(function() {});
+    } catch (e) {}
+  }
+  function releaseWakeLock() {
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+  }
+  function syncWakeLock() {
+    if (run && run.status === 'running' && document.visibilityState === 'visible') requestWakeLock();
+    else releaseWakeLock();
+  }
+
+  // ── sheets ─────────────────────────────────────────────────────────────────
+  function openDialog(id) { var el = document.getElementById(id); if (el) el.style.display = 'flex'; }
+  function closeDialog(id) { var el = document.getElementById(id); if (el) el.style.display = 'none'; }
+  document.querySelectorAll('[data-close]').forEach(function(btn) {
+    btn.addEventListener('click', function() { closeDialog(btn.getAttribute('data-close')); });
+  });
+  document.querySelectorAll('.dialog-overlay').forEach(function(ov) {
+    ov.addEventListener('click', function(e) { if (e.target === ov) ov.style.display = 'none'; });
+  });
+
+  function openTasksSheet() {
+    if (!run || !run.goal) return;
+    els['tasks-sheet-list'].innerHTML = '';
+    (run.tasks_left || []).forEach(function(t) {
+      var row = document.createElement('div');
+      row.className = 'tasks-sheet-row' + (t.id === run.task_id ? ' current' : '');
+      var check = document.createElement('button');
+      check.type = 'button';
+      check.className = 'task-check';
+      check.setAttribute('aria-label', 'Mark done');
+      check.innerHTML = '<span class="task-check-box"></span>';
+      check.addEventListener('click', function() { tickSheetTask(t); });
+      var title = document.createElement('button');
+      title.type = 'button';
+      title.className = 'tasks-sheet-title';
+      title.textContent = t.title;
+      title.addEventListener('click', function() { doAction('switch-task', { task_id: t.id }); closeDialog('tasks-sheet'); });
+      row.appendChild(check);
+      row.appendChild(title);
+      els['tasks-sheet-list'].appendChild(row);
+    });
+    if (!(run.tasks_left || []).length) {
+      var empty = document.createElement('div');
+      empty.className = 'empty-tasks';
+      empty.textContent = 'No tasks left.';
+      els['tasks-sheet-list'].appendChild(empty);
+    }
+    openDialog('tasks-sheet');
+  }
+
+  function tickSheetTask(t) {
+    closeDialog('tasks-sheet');
+    if (run && t.id === run.task_id) {
+      doAction('task-finished');
+      return;
+    }
+    // Ticking a task that is not the current one: use the checklist API; the
+    // server reconciles the run and it leaves the queue.
+    fetch('/api/tasks/' + t.id, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ done: true }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) { if (!d.ok) throw new Error(); refresh(); })
+      .catch(function() { toast('Could not save. Check your connection.', true); });
+  }
+
+  // ── settings ───────────────────────────────────────────────────────────────
+  var draft = {};
+  function openSettings() {
+    draft = {
+      focus_min: settings.focus_min,
+      short_break_min: settings.short_break_min,
+      long_break_min: settings.long_break_min,
+      sessions_total: settings.sessions_total,
+      sessions_per_long_break: settings.sessions_per_long_break,
+    };
+    els['mute-alerts'].checked = !!settings.mute_alerts;
+    els['settings-error'].style.display = 'none';
+    renderSteppers();
+    openDialog('settings-sheet');
+  }
+
+  function rangeFor(key) {
+    var r = RANGES && RANGES[key];
+    if (r && r.length === 2) return { min: r[0], max: r[1] };
+    return { min: 1, max: 999 };
+  }
+
+  function renderSteppers() {
+    els['settings-steppers'].innerHTML = '';
+    STEPPER_DEFS.forEach(function(def) {
+      var range = rangeFor(def.key);
+      var row = document.createElement('div');
+      row.className = 'stepper';
+      var label = document.createElement('span');
+      label.className = 'stepper-label';
+      label.textContent = def.label;
+      var controls = document.createElement('div');
+      controls.className = 'stepper-controls';
+      var minus = document.createElement('button');
+      minus.type = 'button'; minus.className = 'stepper-btn'; minus.textContent = '−';
+      minus.setAttribute('aria-label', 'Decrease ' + def.label);
+      var val = document.createElement('span');
+      val.className = 'stepper-value';
+      val.textContent = draft[def.key];
+      var plus = document.createElement('button');
+      plus.type = 'button'; plus.className = 'stepper-btn'; plus.textContent = '+';
+      plus.setAttribute('aria-label', 'Increase ' + def.label);
+      minus.addEventListener('click', function() { draft[def.key] = Math.max(range.min, draft[def.key] - 1); val.textContent = draft[def.key]; });
+      plus.addEventListener('click', function() { draft[def.key] = Math.min(range.max, draft[def.key] + 1); val.textContent = draft[def.key]; });
+      controls.appendChild(minus); controls.appendChild(val); controls.appendChild(plus);
+      row.appendChild(label); row.appendChild(controls);
+      els['settings-steppers'].appendChild(row);
+    });
+  }
+
+  function saveSettings() {
+    var body = Object.assign({}, draft, { mute_alerts: els['mute-alerts'].checked ? 1 : 0 });
+    fetch('/api/study/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+      .then(function(r) { return r.json().then(function(d) { return { status: r.status, d: d }; }); })
+      .then(function(res) {
+        if (res.status !== 200 || !res.d.ok) {
+          els['settings-error'].textContent = (res.d && res.d.error) || 'Could not save settings';
+          els['settings-error'].style.display = 'block';
+          return;
+        }
+        settings = res.d.settings;
+        closeDialog('settings-sheet');
+        render();
+      })
+      .catch(function() {
+        els['settings-error'].textContent = 'Network error. Try again.';
+        els['settings-error'].style.display = 'block';
+      });
+  }
+
+  // ── wiring ─────────────────────────────────────────────────────────────────
+  els['main-btn'].addEventListener('click', function() {
+    if (!run || busy) return;
+    if (run.status === 'running') doAction('pause');
+    else doAction('start');
+  });
+  els['task-finished'].addEventListener('click', function() { doAction('task-finished'); });
+  els['skip-task'].addEventListener('click', function() { doAction('skip-task'); });
+
+  els['work-box'].addEventListener('click', function(e) {
+    if (e.target.closest('#settings-gear')) return;
+    if (run && run.goal) openTasksSheet();
+    else if (run) openSettings();
+  });
+  els['work-box'].addEventListener('keydown', function(e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els['work-box'].click(); }
+  });
+  els['settings-gear'].addEventListener('click', function(e) { e.stopPropagation(); openSettings(); });
+
+  els['quit-btn'].addEventListener('click', function() { openDialog('quit-dialog'); });
+  els['quit-keep'].addEventListener('click', function() { closeDialog('quit-dialog'); });
+  els['quit-confirm'].addEventListener('click', function() {
+    closeDialog('quit-dialog');
+    doAction('quit');
+  });
+  els['summary-back'].addEventListener('click', function() { window.location.href = '/study'; });
+  els['celebration-back'].addEventListener('click', function() { window.location.href = '/study'; });
+  els['settings-save'].addEventListener('click', saveSettings);
+
+  // ── tick loop, visibility, polling ─────────────────────────────────────────
+  function tick() {
+    if (!run || endedHandled) return;
+    // A Pomodoro phase that has run out: ask the server for the next state.
+    if (run.status === 'running' && run.mode === 'pomodoro' && run.phase_ends_ms) {
+      if (serverNow() >= run.phase_ends_ms) {
+        if (!overdueSince) overdueSince = Date.now();
+        if (Date.now() - overdueSince >= 800) { overdueSince = 0; refresh(); }
+      }
+    }
+    updateClockUI();
+    syncWakeLock();
+  }
+
+  var tickTimer = setInterval(tick, 250);
+  var pollTimer = setInterval(function() { if (document.visibilityState === 'visible') refresh(); }, 15000);
+
+  function onVisible() {
+    if (document.visibilityState === 'visible') { refresh(); syncWakeLock(); }
+  }
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('online', function() { refresh(); });
+
+  // Initial paint, then a fresh fetch (picks up a run that just ended too).
+  render();
+  syncWakeLock();
+  refresh();
+})();
+</script>
+</body>
+</html>

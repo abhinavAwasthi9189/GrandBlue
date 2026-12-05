@@ -169,6 +169,17 @@ function getRunById(db, userId, id) {
   return db.prepare('SELECT * FROM study_runs WHERE id = ? AND user_id = ?').get(id, userId);
 }
 
+// The most recent run that ended at or after `since`. Used by the run screen to
+// show the summary when a run was ended by the background job (sessions_done,
+// idle) rather than by an action it made itself.
+function getRecentlyEndedRun(db, userId, since) {
+  return db.prepare(`
+    SELECT * FROM study_runs
+    WHERE user_id = ? AND ended_at IS NOT NULL AND ended_at >= ?
+    ORDER BY ended_at DESC LIMIT 1
+  `).get(userId, since);
+}
+
 function openSession(db, run, taskId, now) {
   const kind = run.mode === 'marathon' ? 'marathon' : 'focus';
   db.prepare(`
@@ -183,11 +194,22 @@ function closeOpenSession(db, runId, endMs, completed) {
   ).run(endMs, completed ? 1 : 0, runId).changes;
 }
 
-function marathonElapsed(db, run, now) {
+// Total focused time on a run: the sum of its session rows (an open row counts
+// up to `now`). For a marathon this is also the stopwatch value.
+function runFocusMs(db, run, now) {
   return db.prepare(`
     SELECT COALESCE(SUM(MAX(0, COALESCE(end_ms, ?) - start_ms)), 0) AS ms
     FROM sessions WHERE run_id = ?
   `).get(now, run.id).ms;
+}
+
+// Tasks of the run's goal that were ticked after the run started.
+function tasksFinishedInRun(db, run) {
+  if (!run.goal_id) return 0;
+  return db.prepare(`
+    SELECT COUNT(*) AS c FROM tasks
+    WHERE goal_id = ? AND user_id = ? AND done_at_ms IS NOT NULL AND done_at_ms >= ?
+  `).get(run.goal_id, run.user_id, run.created_at).c;
 }
 
 // ── public representation ───────────────────────────────────────────────────
@@ -265,9 +287,11 @@ function runView(db, run, now) {
     ended_at: run.ended_at,
     end_reason: run.end_reason,
     settings,
+    focus_ms: runFocusMs(db, run, now),
+    tasks_finished: tasksFinishedInRun(db, run),
     server_now_ms: now,
   };
-  if (run.mode === 'marathon') view.elapsed_ms = marathonElapsed(db, run, now);
+  if (run.mode === 'marathon') view.elapsed_ms = view.focus_ms;
   return view;
 }
 
@@ -732,6 +756,7 @@ module.exports = {
   saveSettings,
   getActiveRun,
   getRunById,
+  getRecentlyEndedRun,
   publicRunState,
   runView,
   createRun,

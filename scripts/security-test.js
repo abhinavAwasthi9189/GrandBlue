@@ -192,6 +192,16 @@ async function main() {
     return r.status === 302 && r.headers.location === '/login';
   });
 
+  await test('owner can open the run screen', async () => {
+    const r = await GET('/study/run', { cookie: ownerCookie });
+    return r.status === 200 && r.body.includes('run-screen');
+  });
+
+  await test('run screen requires login', async () => {
+    const r = await GET('/study/run');
+    return r.status === 302 && r.headers.location === '/login';
+  });
+
   // ── outsider tests ─────────────────────────────────────────────────────────
   console.log('\n── Outsider access ────────────────────────────────────');
 

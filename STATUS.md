@@ -1,5 +1,106 @@
 # STATUS — Study session lifetime rework
 
+## Study step 4 — the Pomodoro screen (2026-12-05)
+
+The run screen at **`/study/run`**, built on the step 3 API. It is a standalone
+full-screen page (no tab bar) and is written to be mode-aware, so the marathon
+screen in step 5 reuses the same template and JS.
+
+### New page (`views/study-run.ejs`, route in `server/studyPages.js`)
+- Top: back arrow (leaves the screen; the run keeps going) and a **Quit** button.
+- Work box: goal name (small), current task (large), "N left", and a gear icon.
+  A quick run says **"Free study"**. Tapping the box opens the **Tasks left**
+  sheet (goal runs); tapping the gear opens settings.
+- Big round **Start / Pause / Resume** button with an SVG progress ring
+  (`stroke-dasharray` / `stroke-dashoffset`), the time as `m:ss` below, the phase
+  name, "Session x of y" dots, and the two **Task finished** / **Skip task**
+  buttons (hidden in a quick run).
+- Ring colour by phase: focus = accent, short break = green, long break = blue.
+- Button states exactly as specified: Ready → Start, Running → Pause,
+  Paused → Resume, Waiting → "Start break" / "Start session".
+
+### Clock and connection
+- Everything is drawn from `phase_ends_ms - server_now_ms`, corrected for how
+  long ago the last server time arrived (`serverNowMs + (Date.now() - receivedAt)`).
+  The ring and the time are redrawn every 250 ms.
+- When a running phase's end passes, the client refetches (throttled) so the
+  server's `waiting` state appears. No WebSocket is required.
+- Refetch on `visibilitychange` (visible), on `online`, every 15 s while
+  visible, and every 3 s while disconnected.
+- On a failed request the buttons are disabled and a **Reconnecting** strip
+  shows; the last known end time keeps drawing. Nothing is sent when the page
+  closes.
+- Screen Wake Lock is requested while a phase is running (feature-detected,
+  inside try/catch) and released otherwise. `prefers-reduced-motion` disables
+  the ring transition.
+
+### Actions
+- Every action sends the run `version`; a **409** makes the client adopt the
+  server's run and redraw (so double taps are safe).
+- **Task finished**: ticks the task, shows the next unchecked task, the
+  countdown keeps running, an **Undo** toast shows for 5 s, and finishing the
+  last task ends the run with the goal-complete celebration (confetti).
+- **Skip task**: same Undo toast; shows "This is the only task left" when there
+  is nothing else to skip.
+- **Tasks left sheet**: lists only unchecked tasks in run order; tapping one
+  switches the current task, the tick marks it done (current task → the engine's
+  task-finished; another task → the checklist API, which reconciles the run).
+- **Quit** asks "Quit this session? Time studied so far is kept and finished
+  tasks stay finished." then ends the run and shows the summary card (focus
+  time, tasks finished). Also shown for quick runs.
+- **Settings sheet**: number steppers for focus / short break / long break /
+  sessions / sessions before a long break (limits from the server ranges), a
+  mute switch, saved with `PUT /api/study/settings`.
+
+### Wiring (`views/_layout_close.ejs`, `views/study-home.ejs`, `views/study-goal.ejs`)
+- Shared client helpers in `_layout_close.ejs`: `absConfirm(...)` (a styled
+  confirm dialog) and `absStartRun({ mode, goalId, taskId })` — creates the run,
+  opens `/study/run`, and when a run is already active asks "End it and start
+  this one?" (then quits and retries).
+- **Study home**: the quick **Pomodoro** button creates a quick run and opens the
+  screen in the Ready state. The **active-run banner** is now filled: it shows
+  mode, phase and time left (or marathon elapsed) and opens the screen.
+- **Goal page**: the sticky **Pomodoro** button starts on the selected unchecked
+  task and opens the screen. The Marathon button is still a stub until step 5.
+
+### API additions (additive)
+- The run view now includes `focus_ms` (total focused on the run) and
+  `tasks_finished` (tasks ticked since the run started), used by the summary and
+  celebration.
+- `GET /api/study/run` also returns `last_run` when there is no active run, so
+  the screen can show the summary when a run was ended by the background job
+  (`sessions_done`, `idle`).
+
+### Tests
+- `scripts/test-runs.js` → **38 passed, 0 failed** (2 new: the run view reports
+  `focus_ms` / `tasks_finished`; `last_run` after a quit).
+- `scripts/security-test.js` → **43 passed, 0 failed** (2 new: the run screen
+  loads for the owner and requires login).
+- `scripts/test-goals.js` → **31 passed, 0 failed** (unchanged).
+
+### How to test by hand
+1. Restart the app: `sudo systemctl restart abs` (or `node server/index.js`).
+2. Run `node scripts/test-runs.js`, `node scripts/test-goals.js` and
+   `node scripts/security-test.js` — all green.
+3. Log in and land on **Study**. Tap **Pomodoro** in the quick-start row: the
+   screen opens in **Ready** (full focus time, ring empty, button says Start).
+   Tap the gear → change the focus minutes → Save. Tap the big button → the ring
+   fills and the time counts down; the tab bar is gone.
+4. Tap **Pause** → the time freezes; **Resume** continues. Tap **Quit** → the
+   confirmation appears; **Keep going** dismisses it, **Quit** ends the run and
+   shows the summary card with focus time and tasks finished. **Back** returns to
+   Study; the run keeps going and the banner at the top of Study shows it.
+5. Open a goal, tap an unchecked task, then the sticky **Pomodoro** button. On
+   the screen tap the box → **Tasks left** lists the unchecked tasks; tap one to
+   switch, tap its tick to finish it. Tap **Task finished** → the next task
+   shows, an **Undo** toast appears for 5 s, and the countdown keeps running.
+   Finish the last task → the **Goal complete** celebration with confetti.
+6. Start a second Pomodoro while one is going (from Study home or a goal) → the
+   "End it and start this one?" dialog appears.
+7. Turn off Wi-Fi / stop the server while the screen is open → the timer keeps
+   counting, the buttons disable, and **Reconnecting…** shows; restart and it
+   recovers.
+
 ## Study step 3 — run engine, settings/summary APIs, group delegation, background job (2026-12-05)
 
 Step 3 of the Study tab: **no screens**. The Pomodoro/marathon state machine, the
