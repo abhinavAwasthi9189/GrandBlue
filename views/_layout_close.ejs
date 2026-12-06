@@ -4,83 +4,114 @@
 
 <script>
 (function() {
-  var MINI_TIMER_MS = 1000;
-  var miniTimerEl = document.getElementById('mini-timer');
-  var miniTimerMobileEl = document.getElementById('mini-timer-mobile');
-  var miniTimeEl = document.getElementById('mini-timer-time');
-  var miniTimeMobileEl = document.getElementById('mini-timer-time-mobile');
-  var miniPauseBtn = document.getElementById('mini-pause-btn');
-  var miniStopBtn = document.getElementById('mini-stop-btn');
-  var miniPauseBtnMobile = document.getElementById('mini-pause-btn-mobile');
-  var miniStopBtnMobile = document.getElementById('mini-stop-btn-mobile');
-  var miniInterval = null;
-  var miniStartMs = null;
-  var miniGroupId = null;
-  var miniServerNowMs = null;
-  var miniServerNowReceivedAt = null;
+  // ── Run bar ────────────────────────────────────────────────────────────────
+  // Shows the user's active run (Pomodoro or marathon) just above the tab bar
+  // (or at the bottom of the desktop sidebar). Tapping it opens the run screen.
+  // It refetches GET /api/study/run when the page becomes visible and every 15 s
+  // while visible; the time is redrawn from the server clock every second.
+  var barEl = document.getElementById('mini-timer');
+  var barMobileEl = document.getElementById('mini-timer-mobile');
+  var timeEl = document.getElementById('mini-timer-time');
+  var timeMobileEl = document.getElementById('mini-timer-time-mobile');
+  var barRun = null;
+  var barServerNowMs = 0;
+  var barServerNowAt = 0;
 
-  function fmtTimer(ms) {
-    if (ms < 0) ms = 0;
+  function barNow() { return barServerNowMs + (Date.now() - barServerNowAt); }
+
+  function fmtClock(ms) {
+    ms = Math.max(0, ms);
     var s = Math.floor(ms / 1000);
     var h = Math.floor(s / 3600);
     var m = Math.floor((s % 3600) / 60);
     var sec = s % 60;
-    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+    if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    return m + ':' + String(sec).padStart(2, '0');
   }
 
-  function updateMiniTimer() {
-    if (!miniStartMs) return;
-    var elapsed;
-    if (miniServerNowMs !== null) {
-      elapsed = (miniServerNowMs - miniStartMs) + (Date.now() - miniServerNowReceivedAt);
-    } else {
-      elapsed = Date.now() - miniStartMs;
+  // Marathon is a stopwatch, so it always reads h:mm:ss.
+  function fmtStopwatch(ms) {
+    ms = Math.max(0, ms);
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var sec = s % 60;
+    return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+  }
+
+  // "Pomodoro · Focus 12:31 left" / "Marathon · 0:42:11" / "Marathon · paused".
+  function runLabel(r, nowMs) {
+    if (!r) return '';
+    if (r.mode === 'marathon') {
+      var elapsed = (r.elapsed_ms || 0) + (r.status === 'running' ? Math.max(0, nowMs - r.server_now_ms) : 0);
+      return 'Marathon · ' + (r.status === 'paused' ? 'paused' : fmtStopwatch(elapsed));
     }
-    var text = fmtTimer(elapsed);
-    if (miniTimeEl) miniTimeEl.textContent = text;
-    if (miniTimeMobileEl) miniTimeMobileEl.textContent = text;
+    var state;
+    if (r.status === 'ready') state = 'Ready';
+    else if (r.status === 'running') state = r.phase === 'focus' ? 'Focus' : (r.phase === 'short_break' ? 'Short break' : 'Long break');
+    else if (r.status === 'paused') state = 'Paused';
+    else state = 'Waiting';
+    var left = (r.status === 'running' && r.phase_ends_ms)
+      ? Math.max(0, r.phase_ends_ms - nowMs)
+      : (r.remaining_ms || 0);
+    var suffix = (r.status === 'running' || r.status === 'paused') ? ' ' + fmtClock(left) + ' left' : '';
+    return 'Pomodoro · ' + state + suffix;
   }
 
-  function showMiniTimer(startMs, groupId, srvNowMs, srvNowReceivedAt) {
-    miniStartMs = startMs;
-    miniGroupId = groupId;
-    miniServerNowMs = srvNowMs !== undefined ? srvNowMs : null;
-    miniServerNowReceivedAt = srvNowReceivedAt !== undefined ? srvNowReceivedAt : null;
-    if (miniTimerEl) miniTimerEl.classList.add('active');
-    if (miniTimerMobileEl) miniTimerMobileEl.classList.add('active');
-    updateMiniTimer();
-    if (miniInterval) clearInterval(miniInterval);
-    miniInterval = setInterval(updateMiniTimer, MINI_TIMER_MS);
-
-    function goToGroup() { if (miniGroupId) window.location.href = '/group/' + miniGroupId; }
-    if (miniTimerEl) miniTimerEl.onclick = goToGroup;
-    if (miniTimerMobileEl) miniTimerMobileEl.onclick = goToGroup;
+  function drawBar() {
+    var text = runLabel(barRun, barNow());
+    if (timeEl) timeEl.textContent = text;
+    if (timeMobileEl) timeMobileEl.textContent = text;
   }
 
-  function hideMiniTimer() {
-    miniStartMs = null;
-    miniGroupId = null;
-    if (miniTimerEl) miniTimerEl.classList.remove('active');
-    if (miniTimerMobileEl) miniTimerMobileEl.classList.remove('active');
-    if (miniInterval) { clearInterval(miniInterval); miniInterval = null; }
+  function setBarActive(active) {
+    if (barEl) barEl.classList.toggle('active', active);
+    if (barMobileEl) barMobileEl.classList.toggle('active', active);
+    // Let the goal page lift its sticky start bar above the run bar (mobile).
+    document.body.classList.toggle('has-run-bar', active);
+    var h = Math.max(barEl ? barEl.offsetHeight : 0, barMobileEl ? barMobileEl.offsetHeight : 0);
+    document.documentElement.style.setProperty('--run-bar-height', h + 'px');
   }
 
-  function stopSession() {
-    if (!miniGroupId) return;
-    fetch('/group/' + miniGroupId + '/stop', { method: 'POST' })
+  function refreshBar() {
+    return fetch('/api/study/run', { headers: { 'Accept': 'application/json' } })
       .then(function(r) { return r.json(); })
-      .then(function(d) { if (d.ok) hideMiniTimer(); })
+      .then(function(d) {
+        barServerNowMs = d.server_now_ms;
+        barServerNowAt = Date.now();
+        barRun = d.run || null;
+        setBarActive(!!barRun);
+        drawBar();
+      })
       .catch(function() {});
   }
 
-  if (miniPauseBtn) miniPauseBtn.addEventListener('click', function(e) { e.stopPropagation(); stopSession(); });
-  if (miniStopBtn) miniStopBtn.addEventListener('click', function(e) { e.stopPropagation(); stopSession(); });
-  if (miniPauseBtnMobile) miniPauseBtnMobile.addEventListener('click', function(e) { e.stopPropagation(); stopSession(); });
-  if (miniStopBtnMobile) miniStopBtnMobile.addEventListener('click', function(e) { e.stopPropagation(); stopSession(); });
+  function openRun() { if (barRun) window.location.href = '/study/run'; }
+  function onBarKey(e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRun(); } }
+  if (barEl) { barEl.addEventListener('click', openRun); barEl.addEventListener('keydown', onBarKey); }
+  if (barMobileEl) barMobileEl.addEventListener('click', openRun);
 
-  // Expose for page scripts to call
-  window.absMiniTimer = { show: showMiniTimer, hide: hideMiniTimer, stop: stopSession };
+  refreshBar();
+  setInterval(function() { if (barRun) drawBar(); }, 1000);
+  setInterval(function() { if (document.visibilityState === 'visible') refreshBar(); }, 15000);
+  document.addEventListener('visibilitychange', function() { if (!document.hidden) refreshBar(); });
+  window.addEventListener('online', refreshBar);
 
+  // Kept so pages can refresh the bar right after starting / stopping a run.
+  window.absMiniTimer = {
+    refresh: refreshBar,
+    hide: function() { barRun = null; setBarActive(false); },
+    show: function() { refreshBar(); },
+  };
+  // Shared by the Study home banner and the group page pill.
+  window.absRunLabel = function(r, nowMs) {
+    return runLabel(r, typeof nowMs === 'number' ? nowMs : Date.now());
+  };
+})();
+</script>
+
+<script>
+(function() {
   // A small promise-based confirm dialog that matches the app style.
   function absConfirm(message, confirmLabel, danger) {
     return new Promise(function(resolve) {

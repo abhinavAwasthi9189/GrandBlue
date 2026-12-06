@@ -37,6 +37,7 @@
       <div style="display:flex;gap:var(--space-sm);flex-shrink:0">
         <button id="start-btn" class="btn btn-primary" type="button">Start studying</button>
         <button id="stop-btn" class="btn btn-danger" type="button" style="display:none">Stop</button>
+        <button id="open-run-btn" class="btn btn-secondary" type="button" style="display:none">Open session</button>
       </div>
     </div>
 
@@ -191,6 +192,9 @@
 
       var serverNowMs = null;
       var serverNowReceivedAt = null;
+      var myRun = null;          // the logged-in user's own run (from /api/study/run)
+      var myRunServerNow = 0;
+      var myRunAt = 0;
 
       function fmtDur(ms) {
         if (ms < 0) ms = 0;
@@ -226,12 +230,56 @@
         if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
       }
 
-      function statusText(m) {
-        if (!m.studying) return '';
-        if (m.lastHeartbeatMs && serverNowMs && (serverNowMs - m.lastHeartbeatMs) > 600000) {
-          return 'Studying · away';
+      function serverNow() {
+        if (serverNowMs === null) return Date.now();
+        return serverNowMs + (Date.now() - serverNowReceivedAt);
+      }
+
+      function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+
+      function fmtClock(ms) {
+        if (ms < 0) ms = 0;
+        var s = Math.floor(ms / 1000);
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var sec = s % 60;
+        if (h > 0) return h + ':' + pad2(m) + ':' + pad2(sec);
+        return m + ':' + pad2(sec);
+      }
+
+      function ago(ts) {
+        var ms = serverNow() - ts;
+        if (ms < 0) ms = 0;
+        var mins = Math.floor(ms / 60000);
+        if (mins < 1) return 'just now';
+        if (mins < 60) return mins + 'm ago';
+        var hrs = Math.floor(mins / 60);
+        if (hrs < 24) return hrs + 'h ago';
+        return Math.floor(hrs / 24) + 'd ago';
+      }
+
+      function isBusy(m) { return !!(m.studying || m.run_state); }
+
+      // What the rest of the group sees for one member. No goal or task names.
+      // Returns { text, tone: 'green'|'amber'|'muted'|null, timer: 'up'|'down'|null }.
+      function runStatus(m) {
+        var rs = m.run_state;
+        if (rs === 'marathon') return { text: 'Studying', tone: 'green', timer: 'up' };
+        if (rs === 'marathon_paused') return { text: 'Studying · paused', tone: 'muted', timer: null };
+        if (rs === 'focus') {
+          return { text: 'Pomodoro · session ' + (m.session_no || 1) + ' of ' + (m.sessions_total || 1), tone: 'green', timer: 'down' };
         }
-        return 'Studying';
+        if (rs === 'break') return { text: 'Pomodoro · on break', tone: 'amber', timer: 'down' };
+        if (rs === 'paused') return { text: 'Pomodoro · paused', tone: 'muted', timer: null };
+        if (rs === 'waiting') return { text: 'Pomodoro · waiting', tone: 'muted', timer: null };
+        if (m.studying) {
+          if (m.lastHeartbeatMs && serverNowMs && (serverNowMs - m.lastHeartbeatMs) > 600000) {
+            return { text: 'Studying · away', tone: 'muted', timer: 'up' };
+          }
+          return { text: 'Studying', tone: 'green', timer: 'up' };
+        }
+        if (m.lastEndMs) return { text: 'last studied ' + ago(m.lastEndMs), tone: 'muted', timer: null };
+        return { text: '', tone: null, timer: null };
       }
 
       function showToast(text) {
@@ -259,14 +307,35 @@
         if (wakeLock) { wakeLock.release().catch(function() {}); wakeLock = null; }
       }
 
+      function myNow() { return myRunServerNow + (Date.now() - myRunAt); }
+
+      // The user's own run (from GET /api/study/run). The group state cannot tell
+      // a "ready" Pomodoro apart from no run, so the Start/Stop bar uses this.
+      function loadMyRun() {
+        return fetch('/api/study/run', { headers: { 'Accept': 'application/json' } })
+          .then(function(r) { return r.json(); })
+          .then(function(d) {
+            myRunServerNow = d.server_now_ms;
+            myRunAt = Date.now();
+            myRun = d.run || null;
+            render();
+          })
+          .catch(function() {});
+      }
+
+      function runPillLabel(r) {
+        if (window.absRunLabel) return window.absRunLabel(r, myNow());
+        return r.mode === 'marathon' ? 'Marathon · paused' : 'Pomodoro';
+      }
+
       function render() {
         var me = null;
         var container = document.getElementById('members-tab');
         var rows = Array.from(container.querySelectorAll('.list-row'));
 
         var sortedIds = members.slice().sort(function(a, b) {
-          if (a.studying && !b.studying) return -1;
-          if (!a.studying && b.studying) return 1;
+          if (isBusy(a) && !isBusy(b)) return -1;
+          if (!isBusy(a) && isBusy(b)) return 1;
           return a.username < b.username ? -1 : 1;
         }).map(function(m) { return m.userId; });
 
@@ -287,26 +356,27 @@
           if (m.userId === ME_ID) me = m;
           var row = document.querySelector('[data-user="' + m.userId + '"]');
           if (!row) continue;
+          var st = runStatus(m);
+
           var statusEl = row.querySelector('.status');
           if (statusEl) {
-            var txt = statusText(m);
-            statusEl.textContent = txt;
-            if (txt.indexOf('away') !== -1) {
-              statusEl.style.color = 'var(--text-tertiary)';
-            } else {
-              statusEl.style.color = '';
-            }
+            statusEl.textContent = st.text;
+            statusEl.className = 'status' + (st.tone ? ' dot-' + st.tone : ' dot-none');
           }
           var weekEl = row.querySelector('.week');
           if (weekEl) weekEl.textContent = fmtDur(m.todayMs) + ' today';
           row.classList.toggle('studying', m.studying);
           var nudgeBtn = row.querySelector('.nudge-btn');
-          if (nudgeBtn) nudgeBtn.style.display = m.studying ? 'none' : 'inline-flex';
+          if (nudgeBtn) nudgeBtn.style.display = isBusy(m) ? 'none' : 'inline-flex';
           var timerEl = row.querySelector('.live-timer');
           if (timerEl) {
-            if (m.studying) {
+            if (st.timer === 'up') {
               timerEl.style.display = 'inline';
               timerEl.textContent = fmtDur(elapsedSince(m.startMs));
+            } else if (st.timer === 'down') {
+              timerEl.style.display = 'inline';
+              var left = m.phase_ends_ms ? Math.max(0, m.phase_ends_ms - serverNow()) : 0;
+              timerEl.textContent = fmtClock(left);
             } else {
               timerEl.style.display = 'none';
             }
@@ -314,18 +384,26 @@
         }
         if (me) {
           var studying = me.studying;
-          document.getElementById('timer-status').textContent = studying
-            ? 'Studying · ' + fmtDur(elapsedSince(me.startMs))
-            : 'Not studying';
-          document.getElementById('start-btn').style.display = studying ? 'none' : 'inline-flex';
-          document.getElementById('stop-btn').style.display = studying ? 'inline-flex' : 'none';
+          // While a Pomodoro is active (any state), or a marathon is paused, the
+          // Start/Stop button becomes a pill that opens the run screen.
+          var showPill = !!(myRun && (myRun.mode === 'pomodoro' || myRun.status === 'paused'));
+          var pill = document.getElementById('open-run-btn');
+          if (showPill) {
+            document.getElementById('timer-status').textContent = runPillLabel(myRun);
+            document.getElementById('timer-sub').textContent = '';
+            pill.style.display = 'inline-flex';
+            document.getElementById('start-btn').style.display = 'none';
+            document.getElementById('stop-btn').style.display = 'none';
+          } else {
+            pill.style.display = 'none';
+            document.getElementById('timer-status').textContent = studying
+              ? 'Studying · ' + fmtDur(elapsedSince(me.startMs))
+              : 'Not studying';
+            document.getElementById('start-btn').style.display = studying ? 'none' : 'inline-flex';
+            document.getElementById('stop-btn').style.display = studying ? 'inline-flex' : 'none';
+          }
           if (studying && !heartbeatTimer) startHeartbeat();
           if (!studying && heartbeatTimer) stopHeartbeat();
-          if (studying && window.absMiniTimer) {
-            window.absMiniTimer.show(me.startMs, GROUP_ID, serverNowMs, serverNowReceivedAt);
-          } else if (!studying && window.absMiniTimer) {
-            window.absMiniTimer.hide();
-          }
           // Wake lock
           if (studying && !wakeLock) requestWakeLock();
           if (!studying && wakeLock) releaseWakeLock();
@@ -402,8 +480,35 @@
           .catch(function() {});
       }
 
-      document.getElementById('start-btn').addEventListener('click', function() {
-        fetch(GROUP_PATH + '/start', { method: 'POST' }).catch(function() {});
+      function startGroupRun() {
+        fetch(GROUP_PATH + '/start', { method: 'POST' })
+          .then(function(r) { return r.json().then(function(d) { return { status: r.status, d: d }; }); })
+          .then(function(res) {
+            if (res.status === 200 && res.d.ok) {
+              loadMyRun();
+              if (window.absMiniTimer) window.absMiniTimer.refresh();
+              return;
+            }
+            if (res.status === 409 && res.d.error === 'run_active') {
+              window.absConfirm('You already have a session going. End it and start this one?', 'End & start', true)
+                .then(function(ok) {
+                  if (!ok) return;
+                  var v = res.d.run ? res.d.run.version : null;
+                  return fetch('/api/study/run/quit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ version: v }),
+                  }).then(function() { startGroupRun(); });
+                });
+            }
+          })
+          .catch(function() {});
+      }
+
+      document.getElementById('start-btn').addEventListener('click', startGroupRun);
+
+      document.getElementById('open-run-btn').addEventListener('click', function() {
+        window.location.href = '/study/run';
       });
 
       document.getElementById('stop-btn').addEventListener('click', function() {
@@ -413,7 +518,13 @@
         if (elapsed >= 10800000) {
           showStopDialog(me.startMs);
         } else {
-          fetch(GROUP_PATH + '/stop', { method: 'POST' }).catch(function() {});
+          fetch(GROUP_PATH + '/stop', { method: 'POST' })
+            .then(function(r) { return r.json(); })
+            .then(function() {
+              loadMyRun();
+              if (window.absMiniTimer) window.absMiniTimer.refresh();
+            })
+            .catch(function() {});
         }
       });
 
@@ -446,7 +557,13 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: 'endMs=' + endMs
-        }).catch(function() {});
+        })
+          .then(function(r) { return r.json(); })
+          .then(function() {
+            loadMyRun();
+            if (window.absMiniTimer) window.absMiniTimer.refresh();
+          })
+          .catch(function() {});
         document.getElementById('stop-dialog').style.display = 'none';
       });
 
@@ -483,22 +600,26 @@
         if (!document.hidden) {
           connect();
           fetchSessionAndRender();
+          loadMyRun();
           if (wakeLock === null) requestWakeLock();
         }
       });
       window.addEventListener('pageshow', function() {
         connect();
         fetchSessionAndRender();
+        loadMyRun();
       });
       window.addEventListener('online', function() {
         connect();
         fetchSessionAndRender();
+        loadMyRun();
       });
 
       var renderInterval = setInterval(render, 1000);
       render();
       connect();
       fetchSessionAndRender();
+      loadMyRun();
 
       // --- Dialogs ---
       var leaveDialog = document.getElementById('leave-dialog');

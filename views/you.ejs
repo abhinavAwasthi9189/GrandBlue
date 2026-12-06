@@ -28,6 +28,11 @@
       <div><div style="font-size:var(--font-sm);color:var(--text-secondary)">Streak</div><div class="stat-value" id="stat-streak">—</div></div>
       <div><div style="font-size:var(--font-sm);color:var(--text-secondary)">Best week</div><div class="stat-value" id="stat-best">—</div></div>
     </div>
+    <div class="you-stats-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:var(--space-md);margin-bottom:var(--space-lg)">
+      <div><div style="font-size:var(--font-sm);color:var(--text-secondary)">Pomodoros this week</div><div class="stat-value" id="study-pomodoros">—</div></div>
+      <div><div style="font-size:var(--font-sm);color:var(--text-secondary)">Tasks done this week</div><div class="stat-value" id="study-tasks">—</div></div>
+      <div><div style="font-size:var(--font-sm);color:var(--text-secondary)">Goals finished</div><div class="stat-value" id="study-goals">—</div></div>
+    </div>
     <div style="margin-bottom:var(--space-lg);width:66%">
       <div style="font-size:var(--font-sm);color:var(--text-secondary);margin-bottom:var(--space-sm)">Last 8 weeks</div>
       <canvas id="chart-8weeks" height="140"></canvas>
@@ -266,6 +271,23 @@
 .catch(function() {
       var els = ['stat-today', 'stat-week', 'stat-streak', 'stat-best'];
       els.forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) el.textContent = '-';
+      });
+    });
+
+  // --- Study run counters (focus time comes from /api/me/stats above; these
+  //     few come from the Study summary endpoint) ---
+  fetch('/api/study/summary')
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (!d.ok) throw new Error('API error');
+      document.getElementById('study-pomodoros').textContent = d.pomodoros_week;
+      document.getElementById('study-tasks').textContent = d.tasks_done_week;
+      document.getElementById('study-goals').textContent = d.goals_finished;
+    })
+    .catch(function() {
+      ['study-pomodoros', 'study-tasks', 'study-goals'].forEach(function(id) {
         var el = document.getElementById(id);
         if (el) el.textContent = '-';
       });

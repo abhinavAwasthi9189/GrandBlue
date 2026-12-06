@@ -195,6 +195,16 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
     return s + 's';
   }
 
+  // A stopwatch always reads h:mm:ss (marathon), even under an hour.
+  function fmtStopwatch(ms) {
+    ms = Math.max(0, ms);
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var sec = s % 60;
+    return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+  }
+
   function phaseLengthMs(phase) {
     if (phase === 'focus') return (settings.focus_min || 25) * 60000;
     if (phase === 'short_break') return (settings.short_break_min || 5) * 60000;
@@ -315,7 +325,7 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
     ring.setAttribute('stroke-dasharray', String(CIRC));
     ring.setAttribute('stroke-dashoffset', String(CIRC * (1 - ringProgress())));
 
-    if (run.mode === 'marathon') els['time'].textContent = fmtClock(marathonElapsed());
+    if (run.mode === 'marathon') els['time'].textContent = fmtStopwatch(marathonElapsed());
     else els['time'].textContent = fmtClock(remainingMs());
   }
 
@@ -645,7 +655,7 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
   els['work-box'].addEventListener('click', function(e) {
     if (e.target.closest('#settings-gear')) return;
     if (run && run.goal) openTasksSheet();
-    else if (run) openSettings();
+    else if (run && run.mode === 'pomodoro') openSettings();
   });
   els['work-box'].addEventListener('keydown', function(e) {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els['work-box'].click(); }

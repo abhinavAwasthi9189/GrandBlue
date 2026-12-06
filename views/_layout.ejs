@@ -22,13 +22,10 @@
         <span class="nav-icon">⊙</span> You
       </a>
     </div>
-    <!-- Mini timer bar (sidebar bottom) -->
-    <div class="mini-timer" id="mini-timer">
-      <span class="mini-timer-time" id="mini-timer-time">00:00:00</span>
-      <div class="mini-timer-actions">
-        <button class="btn btn-sm btn-secondary" id="mini-pause-btn">Pause</button>
-        <button class="btn btn-sm btn-danger" id="mini-stop-btn">Stop</button>
-      </div>
+    <!-- Run bar (sidebar bottom): shows the active run; tap to open it. -->
+    <div class="mini-timer" id="mini-timer" role="button" tabindex="0" aria-label="Open current session">
+      <span class="mini-timer-time" id="mini-timer-time"></span>
+      <span class="mini-timer-open">›</span>
     </div>
   </nav>
 
@@ -51,13 +48,10 @@
     </a>
   </nav>
 
-  <!-- Mini timer bar (mobile, above tab bar) -->
-  <div class="mini-timer" id="mini-timer-mobile">
-    <span class="mini-timer-time" id="mini-timer-time-mobile">00:00:00</span>
-    <div class="mini-timer-actions">
-      <button class="btn btn-sm btn-secondary" id="mini-pause-btn-mobile">Pause</button>
-      <button class="btn btn-sm btn-danger" id="mini-stop-btn-mobile">Stop</button>
-    </div>
+  <!-- Run bar (mobile, above tab bar) -->
+  <div class="mini-timer" id="mini-timer-mobile" role="button" tabindex="0" aria-label="Open current session">
+    <span class="mini-timer-time" id="mini-timer-time-mobile"></span>
+    <span class="mini-timer-open">›</span>
   </div>
 
   <main class="app-main<%= typeof wide !== 'undefined' && wide ? ' wide' : '' %>">

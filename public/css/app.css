@@ -83,6 +83,13 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .list-row .row-main { flex: 1; min-width: 0; }
 .list-row .row-label { font-weight: 500; }
 .list-row .row-sub { font-size: var(--font-sm); color: var(--text-secondary); }
+/* Live status dot: green = studying, amber = on a break, muted = paused/idle. */
+.status { display: inline-flex; align-items: center; gap: 6px; }
+.status::before { content: ''; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--text-tertiary); }
+.status.dot-none::before { display: none; }
+.status.dot-green::before { background: var(--success); }
+.status.dot-amber::before { background: var(--warning); }
+.status.dot-muted::before { background: var(--text-tertiary); }
 
 /* === Avatar === */
 .avatar {
@@ -240,8 +247,7 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 }
 .mini-timer.active { display: flex; align-items: center; gap: var(--space-sm); }
 .mini-timer-time { font-family: var(--font-mono); font-size: var(--font-base); font-weight: 700; flex: 1; }
-.mini-timer-actions { display: flex; gap: 4px; }
-.mini-timer-actions .btn { padding: 4px 10px; min-height: 30px; font-size: var(--font-sm); }
+.mini-timer-open { color: var(--accent); font-weight: 700; flex-shrink: 0; }
 
 /* === Sidebar (desktop) === */
 .sidebar {
@@ -480,6 +486,12 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .sticky-task-actions { display: flex; gap: var(--space-sm); flex-shrink: 0; }
 .study-goal-page { padding-bottom: 96px; }
 
+/* When the run bar is showing on mobile, lift the goal page's sticky start bar
+   above it (and add room below the checklist) so they do not overlap. The
+   --run-bar-height variable is set from _layout_close.ejs. */
+body.has-run-bar .sticky-task-bar { bottom: calc(var(--tab-bar-height) + var(--run-bar-height, 0px)); }
+body.has-run-bar .study-goal-page { padding-bottom: calc(96px + var(--run-bar-height, 0px)); }
+
 /* Celebration */
 .celebration-overlay {
   position: fixed; inset: 0; z-index: 3000;
@@ -505,6 +517,9 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 @media (min-width: 900px) {
   .sticky-task-bar { left: var(--sidebar-width); bottom: 0; padding-bottom: var(--space-sm); }
   .study-goal-page { padding-bottom: var(--space-lg); }
+  /* The run bar lives in the sidebar on desktop, so it does not overlap. */
+  body.has-run-bar .sticky-task-bar { bottom: 0; }
+  body.has-run-bar .study-goal-page { padding-bottom: var(--space-lg); }
 }
 
 @media (prefers-reduced-motion: reduce) {

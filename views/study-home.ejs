@@ -145,7 +145,7 @@ var filterDefs = [
       window.absStartRun({ mode: 'pomodoro' }).catch(function(e) { toast(e.message || 'Could not start', true); });
     });
     document.getElementById('quick-marathon').addEventListener('click', function() {
-      toast('Marathon is not available yet');
+      window.absStartRun({ mode: 'marathon' }).catch(function(e) { toast(e.message || 'Could not start', true); });
     });
 
     // ---- Active-run banner ----
@@ -159,6 +159,12 @@ var filterDefs = [
       if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
       return m + ':' + String(sec).padStart(2, '0');
     }
+    // Marathon is a stopwatch, so it always reads h:mm:ss.
+    function fmtStopwatch(ms) {
+      ms = Math.max(0, ms);
+      var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+      return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    }
     function bannerNow() { return bannerServerNowMs + (Date.now() - bannerServerNowAt); }
 
     function drawBanner() {
@@ -166,7 +172,7 @@ var filterDefs = [
       var label;
       if (bannerRun.mode === 'marathon') {
         var elapsed = (bannerRun.elapsed_ms || 0) + (bannerRun.status === 'running' ? Math.max(0, bannerNow() - bannerRun.server_now_ms) : 0);
-        label = 'Marathon · ' + (bannerRun.status === 'paused' ? 'paused' : fmtClock(elapsed));
+        label = 'Marathon · ' + (bannerRun.status === 'paused' ? 'paused' : fmtStopwatch(elapsed));
       } else {
         var state;
         if (bannerRun.status === 'ready') state = 'Ready';

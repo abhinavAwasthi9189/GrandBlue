@@ -1,5 +1,114 @@
 # STATUS — Study session lifetime rework
 
+## Study step 5 — Marathon screen, run bar, group page, You tab (2026-12-05)
+
+Step 5 turns the mode-aware run screen from step 4 into the real **Marathon**
+screen, makes the mini timer bar a global **run bar**, makes the group page use
+the run engine everywhere, and adds the run counters to the You tab. **No server
+routes and no schema changed** — every route reuses steps 3/4.
+
+### Marathon screen (`views/study-run.ejs`, the same template as Pomodoro)
+- No settings gear, no phase name, no session dots, no session label (already
+  mode-aware from step 4).
+- The big button is **Pause / Resume**. A marathon is created `running`, so there
+  is no Ready state.
+- The clock is a **stopwatch** drawn from the server time (paused time excluded),
+  always `h:mm:ss` even under an hour. The ring makes one full 60-second sweep
+  (`elapsed % 60s`) and stays still while paused.
+- The work box, "Tasks left" sheet, Task finished, Skip task, Undo toast,
+  celebration and Quit confirm are the same as Pomodoro, and are hidden for a
+  quick run. Ticking the last unchecked task ends the run with the celebration.
+- Fixed on the way: tapping the work box of a **quick marathon** used to open the
+  Pomodoro settings sheet. Only a quick Pomodoro opens settings now.
+
+### Wiring the Marathon buttons
+- **Study home** quick **Marathon** → `absStartRun({ mode: 'marathon' })`:
+  creates a quick marathon (starts at once) and opens `/study/run`.
+- **Goal page** sticky **Marathon**: starts on the selected unchecked task.
+
+### Run bar (`views/_layout.ejs`, `views/_layout_close.ejs`, `public/css/app.css`)
+- The old mini timer (Pause/Stop + elapsed time, tied to one group) is now a
+  **run bar** on every page that uses the layout. It shows
+  "Pomodoro · Focus 12:31 left", "Pomodoro · Waiting", "Marathon · 0:42:11" or
+  "Marathon · paused", and hides when there is no run. Tapping it (or Enter /
+  Space) opens `/study/run`.
+- It refetches `GET /api/study/run` on load, on `visibilitychange` (visible), on
+  `online`, and every 15 s while visible; the label is redrawn every second from
+  the last server time.
+- `window.absMiniTimer.refresh()` lets a page update it right after starting or
+  stopping; `window.absRunLabel(run, nowMs)` is the shared label helper.
+
+### Group page (`views/group.ejs`, `public/css/app.css`)
+- **Start** still works as before: it POSTs `/group/:id/start` (a quick marathon)
+  and stays on the page. If a run is already going the server answers 409
+  `run_active`, and the page now shows the same **"End it and start this one?"**
+  confirm as the Study tab, quits the old run and retries.
+- The page also fetches `GET /api/study/run` for the logged-in user, so it can
+  tell a `ready` Pomodoro apart from no run.
+- While a **Pomodoro is active (any state)** or a **marathon is paused**, the
+  Start/Stop button is replaced by a pill ("Pomodoro · Focus 12:31 left",
+  "Marathon · paused") that opens the run screen. A running marathon keeps the
+  old Start/Stop behaviour.
+- **Members list** shows what others see, with the spec's dot colours and never
+  a goal or task name:
+  - marathon running: green dot, "Studying", running timer (as before);
+  - marathon paused: muted dot, "Studying · paused";
+  - Pomodoro focus: green dot, "Pomodoro · session x of y", focus countdown;
+  - Pomodoro break: amber dot, "Pomodoro · on break", break countdown;
+  - Pomodoro paused: muted dot, "Pomodoro · paused";
+  - Pomodoro waiting: muted dot, "Pomodoro · waiting";
+  - otherwise "last studied X ago" (from the last session's end time).
+- Members with any run state (and the running-marathon tint) sort to the top like
+  studying members did, and the Nudge button hides for all of them.
+
+### You tab (`views/you.ejs`)
+- The **Study** card gained a second stats row fed by `GET /api/study/summary`:
+  **Pomodoros this week**, **Tasks done this week**, **Goals finished**. Focus
+  today / this week already come from `/api/me/stats`.
+
+### Time accounting (unchanged, re-checked)
+- Breaks, paused time and waiting time never open a `sessions` row, so weekly
+  totals, leaderboards, history and graphs include only Pomodoro focus time and
+  marathon time. A Pomodoro with breaks adds only its focus minutes. This is the
+  step 3 engine; no change was needed.
+
+### Tests
+- No server routes changed, so no new API tests were added; the existing suites
+  still cover the engine and the group delegation
+  (`scripts/test-runs.js`, `scripts/test-goals.js`, `scripts/security-test.js`).
+- Static checks done here: all seven touched EJS files compile, and every inline
+  `<script>` block parses as valid JavaScript.
+
+### How to test by hand
+1. Restart the app (your own dev server, or `sudo systemctl restart abs` on the
+   box you control). The run bar, group page and You tab are client-side.
+2. **Study home**: tap **Marathon** in the quick-start row. The Marathon screen
+   opens and the stopwatch counts up as `h:mm:ss`. Pause ("Resume" appears) → the
+   time freezes and the ring stands still; Resume continues.
+3. On the Marathon screen, tap the box for a **quick** run → nothing opens (no
+   settings). Quit → the confirm appears; Quit ends it and shows the summary.
+4. **Goal page**: open a goal, select an unchecked task, tap **Marathon** → the
+   screen opens on that task. Tap **Task finished** → the next unchecked task
+   shows, an Undo toast appears for 5 s, and the stopwatch keeps counting. Tick
+   the last task → **Goal complete** with confetti.
+5. **Run bar**: start any run, go **Back** to Study (or to Groups / You) → the bar
+   sits above the tab bar showing the mode, phase and time. Tap it → back to the
+   run screen. When there is no run the bar is gone.
+6. **Group page (marathon)**: tap **Start studying** → the timer runs as today and
+   the bar shows it. Tap **Start** again (or start a run from Study) → the **"End
+   it and start this one?"** dialog appears. **Stop** ends it with no confirm.
+7. **Group page (Pomodoro / paused)**: start a Pomodoro from Study, then open a
+   group → the Start/Stop button is a pill. Tap it → the run screen. Start a
+   Marathon, pause it, open the group → pill says "Marathon · paused".
+8. **Two browsers**: while A is in a Pomodoro focus, B's members list shows A with
+   a green dot "Pomodoro · session 1 of 4" and the focus countdown. A in a break
+   shows amber "Pomodoro · on break"; paused shows muted "Pomodoro · paused";
+   waiting shows muted "Pomodoro · waiting". No goal or task names ever appear.
+9. **You tab**: finish a Pomodoro and tick a few tasks, then open **You** →
+   Pomodoros this week, Tasks done this week and Goals finished are filled in.
+10. **Time accounting**: run one full Pomodoro focus + break. This week's total on
+    Study should go up by the focus minutes only, not by the break.
+
 ## Study step 4 — the Pomodoro screen (2026-12-05)
 
 The run screen at **`/study/run`**, built on the step 3 API. It is a standalone

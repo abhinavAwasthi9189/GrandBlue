@@ -467,7 +467,12 @@ var percent = total > 0 ? Math.round(done / total * 100) : 0;
     window.absStartRun({ mode: 'pomodoro', goalId: GOAL_ID, taskId: Number(sel.dataset.id) })
       .catch(function(e) { toast(e.message || 'Could not start', true); });
   });
-  document.getElementById('start-marathon').addEventListener('click', function() { toast('Marathon is not available yet'); });
+  document.getElementById('start-marathon').addEventListener('click', function() {
+    var sel = document.querySelector('.task-row.selected');
+    if (!sel) { toast('No unchecked task to start', true); return; }
+    window.absStartRun({ mode: 'marathon', goalId: GOAL_ID, taskId: Number(sel.dataset.id) })
+      .catch(function(e) { toast(e.message || 'Could not start', true); });
+  });
   document.getElementById('celebration-close').addEventListener('click', function() {
     document.getElementById('celebration').style.display = 'none';
   });
