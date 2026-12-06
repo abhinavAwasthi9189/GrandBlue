@@ -642,10 +642,40 @@ function onGoalRemoved(db, userId, goalId, now) {
 
 // ── background advancing ────────────────────────────────────────────────────
 
+// A function called to send a Push notification: (userId, title, body, url).
+// Set by studyRuns.js during startup. If null, no pushes are sent but the
+// notified_key is still marked, so pushes are never double-sent later.
+let sendPushFn = null;
+function setSendPush(fn) { sendPushFn = fn; }
+
 // Hook for Study step 6 (notifications). Called when a Pomodoro phase ends.
-// Nothing is sent yet. `event` is 'focus_done' | 'break_done' | 'sessions_done'.
+// `event` is 'focus_done' | 'break_done' | 'sessions_done'. Pushes are sent at
+// most once per phase, keyed by notified_key = run_id + ':' + phase_prefix + ':' + phase_index.
+// A failed push is logged (via the sending side) and never breaks the tick.
 function onPhaseEnd(db, runId, event, now) {
-  // TODO(step 6): send a Web Push, once per phase, keyed by notified_key.
+  const run = db.prepare('SELECT * FROM study_runs WHERE id = ?').get(runId);
+  if (!run) return;
+
+  var prefix, notif;
+  if (event === 'focus_done') {
+    prefix = 'F';
+    notif = { title: 'Pomodoro', body: 'Focus session done. Time for a break.' };
+  } else if (event === 'break_done') {
+    prefix = 'B';
+    notif = { title: 'Pomodoro', body: 'Break over. Ready for the next session?' };
+  } else if (event === 'sessions_done') {
+    prefix = 'D';
+    notif = { title: 'Pomodoro', body: 'All sessions done. Nice work.' };
+  } else return;
+
+  var expectedKey = run.id + ':' + prefix + ':' + run.phase_index;
+  if (run.notified_key === expectedKey) return; // already sent
+
+  if (sendPushFn && notif) {
+    try { sendPushFn(run.user_id, notif.title, notif.body, '/study/run'); }
+    catch (_) { /* log is the caller's responsibility */ }
+  }
+  db.prepare('UPDATE study_runs SET notified_key = ? WHERE id = ?').run(expectedKey, runId);
 }
 
 function advanceFocus(db, run, now) {
@@ -750,6 +780,7 @@ module.exports = {
   DEFAULTS,
   RANGES,
   SETTING_KEYS,
+  setSendPush,
   idleMs,
   getSettings,
   validateSettings,

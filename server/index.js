@@ -119,10 +119,11 @@ fastify.register(require('./groups'));
 fastify.register(require('./study'), { sessionStore, cookieSigner });
 fastify.register(require('./goals'));
 fastify.register(require('./studyPages'));
+// Push must be registered before studyRuns so fastify.sendPush is available.
+fastify.register(require('./push'));
 // Run engine routes (settings, summary, run) + the once-a-second background job.
 fastify.register(require('./studyRuns'));
 fastify.register(require('./history'));
-fastify.register(require('./push'));
 
 fastify.get('/push-debug', async (req, reply) => {
   if (!req.session.userId) return reply.redirect('/login');

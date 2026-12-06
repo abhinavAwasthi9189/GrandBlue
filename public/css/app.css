@@ -486,6 +486,34 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 .sticky-task-actions { display: flex; gap: var(--space-sm); flex-shrink: 0; }
 .study-goal-page { padding-bottom: 96px; }
 
+/* Desktop goal layout: left column (checklist) + right panel (task info + buttons) */
+.goal-layout { display: block; }
+.goal-layout-main { min-width: 0; }
+
+@media (min-width: 900px) {
+  .goal-layout {
+    display: grid;
+    grid-template-columns: 1fr 280px;
+    gap: var(--space-2xl);
+    align-items: start;
+  }
+  .goal-desktop-panel {
+    display: block;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: var(--space-lg);
+    position: sticky; top: var(--space-lg);
+  }
+}
+@media (max-width: 899px) {
+  .goal-desktop-panel { display: none; }
+}
+
+.goal-panel-title { font-size: var(--font-sm); color: var(--text-secondary); margin-bottom: var(--space-sm); }
+.goal-panel-task { font-size: var(--font-lg); font-weight: 600; overflow-wrap: anywhere; margin-bottom: var(--space-lg); }
+.goal-panel-finished-text { font-size: var(--font-sm); color: var(--text-secondary); }
+
 /* When the run bar is showing on mobile, lift the goal page's sticky start bar
    above it (and add room below the checklist) so they do not overlap. The
    --run-bar-height variable is set from _layout_close.ejs. */
@@ -513,6 +541,32 @@ body.has-run-bar .study-goal-page { padding-bottom: calc(96px + var(--run-bar-he
   animation-name: confettiFall; animation-timing-function: linear; animation-fill-mode: forwards;
 }
 @keyframes confettiFall { to { transform: translateY(106vh) rotate(720deg); opacity: 0.9; } }
+
+/* Phase-end on-screen alert (Study step 6) */
+.phase-alert {
+  position: fixed; bottom: calc(var(--tab-bar-height) + var(--safe-bottom) + var(--space-md));
+  left: 50%; transform: translateX(-50%); z-index: 1900;
+  background: var(--bg-elevated); border: 2px solid var(--success);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+  padding: var(--space-md) var(--space-lg);
+  display: flex; align-items: center; gap: var(--space-md);
+  max-width: 90vw; animation: toastIn 0.3s ease;
+}
+.phase-alert-text { font-weight: 600; color: var(--text-primary); flex: 1; }
+.run-screen .phase-alert { bottom: var(--space-lg); }
+
+/* Notification hint (Study step 6) */
+.notif-hint {
+  position: fixed; bottom: calc(var(--tab-bar-height) + var(--safe-bottom) + var(--space-md));
+  left: 50%; transform: translateX(-50%); z-index: 150;
+  background: var(--bg-elevated); border: 1px solid var(--accent);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+  padding: var(--space-md) var(--space-lg);
+  display: flex; align-items: center; gap: var(--space-md);
+  max-width: 90vw; animation: toastIn 0.3s ease;
+}
+.notif-hint-text { font-size: var(--font-sm); color: var(--text-primary); flex: 1; }
+.run-screen .notif-hint { bottom: var(--space-lg); }
 
 @media (min-width: 900px) {
   .sticky-task-bar { left: var(--sidebar-width); bottom: 0; padding-bottom: var(--space-sm); }

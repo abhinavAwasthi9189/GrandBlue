@@ -35,43 +35,61 @@ var percent = total > 0 ? Math.round(done / total * 100) : 0;
     </div>
   </div>
 
-  <!-- Summary -->
-  <div class="goal-summary">
-    <span id="goal-status-chip" class="<%= statusMeta[status].cls %>"><%= statusMeta[status].label %></span>
-    <span id="goal-progress-text" style="font-size:var(--font-sm);color:var(--text-secondary)"><%= done %> of <%= total %> tasks</span>
-    <span id="goal-focus" class="focus"><%= fmtDur(goal.focus_ms) %></span>
-  </div>
-  <div class="progress-bar" style="margin-bottom:var(--space-lg)">
-    <div class="progress-bar-fill <%= status === 'finished' ? 'complete' : '' %>" id="goal-progress-fill" style="width:<%= percent %>%"></div>
-  </div>
+  <!-- Deskop: two-column layout (checklist left, task panel right) -->
+  <div class="goal-layout">
+    <div class="goal-layout-main">
+      <!-- Summary -->
+      <div class="goal-summary">
+        <span id="goal-status-chip" class="<%= statusMeta[status].cls %>"><%= statusMeta[status].label %></span>
+        <span id="goal-progress-text" style="font-size:var(--font-sm);color:var(--text-secondary)"><%= done %> of <%= total %> tasks</span>
+        <span id="goal-focus" class="focus"><%= fmtDur(goal.focus_ms) %></span>
+      </div>
+      <div class="progress-bar" style="margin-bottom:var(--space-lg)">
+        <div class="progress-bar-fill <%= status === 'finished' ? 'complete' : '' %>" id="goal-progress-fill" style="width:<%= percent %>%"></div>
+      </div>
 
-  <!-- Checklist -->
-  <div class="task-list" id="task-list">
-    <% if (total === 0) { %>
-      <div class="empty-tasks">No tasks yet. Add one below.</div>
-    <% } else { %>
-      <% goal.tasks.forEach(function(t) {
-        var isDone = !!t.done_at_ms;
-        var selected = firstUnchecked && firstUnchecked.id === t.id;
-      %>
-        <div class="task-row<%= isDone ? ' done' : '' %><%= selected ? ' selected' : '' %>" data-id="<%= t.id %>" data-done="<%= isDone ? '1' : '0' %>">
-          <button class="task-check" type="button" aria-pressed="<%= isDone %>" aria-label="<%= isDone ? 'Mark not done' : 'Mark done' %>">
-            <span class="task-check-box"><%= isDone ? '✓' : '' %></span>
-          </button>
-          <div class="task-main">
-            <button class="task-title" type="button" <%= isDone ? 'disabled' : '' %>><%= t.title %></button>
-            <% if (t.focus_ms > 0) { %><div class="task-focus"><%= fmtDur(t.focus_ms) %> focused</div><% } %>
-          </div>
-          <button class="task-menu-btn btn-back" type="button" data-id="<%= t.id %>" aria-label="Task options">⋯</button>
-        </div>
-      <% }); %>
-    <% } %>
-  </div>
+      <!-- Checklist -->
+      <div class="task-list" id="task-list">
+        <% if (total === 0) { %>
+          <div class="empty-tasks">No tasks yet. Add one below.</div>
+        <% } else { %>
+          <% goal.tasks.forEach(function(t) {
+            var isDone = !!t.done_at_ms;
+            var selected = firstUnchecked && firstUnchecked.id === t.id;
+          %>
+            <div class="task-row<%= isDone ? ' done' : '' %><%= selected ? ' selected' : '' %>" data-id="<%= t.id %>" data-done="<%= isDone ? '1' : '0' %>">
+              <button class="task-check" type="button" aria-pressed="<%= isDone %>" aria-label="<%= isDone ? 'Mark not done' : 'Mark done' %>">
+                <span class="task-check-box"><%= isDone ? '✓' : '' %></span>
+              </button>
+              <div class="task-main">
+                <button class="task-title" type="button" <%= isDone ? 'disabled' : '' %>><%= t.title %></button>
+                <% if (t.focus_ms > 0) { %><div class="task-focus"><%= fmtDur(t.focus_ms) %> focused</div><% } %>
+              </div>
+              <button class="task-menu-btn btn-back" type="button" data-id="<%= t.id %>" aria-label="Task options">⋯</button>
+            </div>
+          <% }); %>
+        <% } %>
+      </div>
 
-  <!-- Add a task -->
-  <div class="add-task-row">
-    <input id="add-task-input" class="input" maxlength="200" placeholder="Add a task" autocomplete="off">
-    <button class="btn btn-primary" id="add-task-submit" type="button">Add</button>
+      <!-- Add a task -->
+      <div class="add-task-row">
+        <input id="add-task-input" class="input" maxlength="200" placeholder="Add a task" autocomplete="off">
+        <button class="btn btn-primary" id="add-task-submit" type="button">Add</button>
+      </div>
+    </div>
+
+    <!-- Desktop sidebar: selected task info + Pomodoro / Marathon buttons -->
+    <div class="goal-desktop-panel" id="goal-desktop-panel">
+      <div class="goal-panel-title">Selected task</div>
+      <div class="goal-panel-task" id="goal-panel-task">No task selected</div>
+      <div class="goal-panel-actions" id="goal-panel-actions">
+        <button class="btn btn-primary" id="start-pomodoro-desktop" type="button" style="width:100%">Pomodoro</button>
+        <button class="btn btn-secondary" id="start-marathon-desktop" type="button" style="width:100%;margin-top:var(--space-sm)">Marathon</button>
+      </div>
+      <div class="goal-panel-finished" id="goal-panel-finished" style="display:none">
+        <span class="goal-panel-finished-text">Goal finished. Add a task to keep going.</span>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -251,13 +269,24 @@ var percent = total > 0 ? Math.round(done / total * 100) : 0;
     var sel = document.querySelector('.task-row.selected');
     var label = document.getElementById('sticky-task-label');
     var actions = document.getElementById('sticky-task-actions');
+    var panel = document.getElementById('goal-desktop-panel');
+    var panelTask = document.getElementById('goal-panel-task');
+    var panelActions = document.getElementById('goal-panel-actions');
+    var panelFinished = document.getElementById('goal-panel-finished');
     if (sel) {
+      var title = sel.querySelector('.task-title').textContent;
       label.innerHTML = 'Selected: <span class="sticky-task-name"></span>';
-      label.querySelector('.sticky-task-name').textContent = sel.querySelector('.task-title').textContent;
+      label.querySelector('.sticky-task-name').textContent = title;
       actions.style.display = 'flex';
+      if (panelTask) panelTask.textContent = title;
+      if (panelActions) panelActions.style.display = 'block';
+      if (panelFinished) panelFinished.style.display = 'none';
     } else {
       label.textContent = 'Goal finished. Add a task to keep going.';
       actions.style.display = 'none';
+      if (panelTask) panelTask.textContent = 'No task selected';
+      if (panelActions) panelActions.style.display = 'none';
+      if (panelFinished) panelFinished.style.display = 'block';
     }
   }
 
@@ -473,6 +502,11 @@ var percent = total > 0 ? Math.round(done / total * 100) : 0;
     window.absStartRun({ mode: 'marathon', goalId: GOAL_ID, taskId: Number(sel.dataset.id) })
       .catch(function(e) { toast(e.message || 'Could not start', true); });
   });
+  // Desktop panel buttons
+  var deskPom = document.getElementById('start-pomodoro-desktop');
+  if (deskPom) deskPom.addEventListener('click', function() { document.getElementById('start-pomodoro').click(); });
+  var deskMar = document.getElementById('start-marathon-desktop');
+  if (deskMar) deskMar.addEventListener('click', function() { document.getElementById('start-marathon').click(); });
   document.getElementById('celebration-close').addEventListener('click', function() {
     document.getElementById('celebration').style.display = 'none';
   });

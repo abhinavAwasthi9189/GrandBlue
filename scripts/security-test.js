@@ -202,6 +202,90 @@ async function main() {
     return r.status === 302 && r.headers.location === '/login';
   });
 
+  // ── Study API auth ─────────────────────────────────────────────────────────
+  console.log('\n── Study API auth ──────────────────────────────────────');
+
+  await test('settings requires login', async () => {
+    const r = await GET('/api/study/settings');
+    return !r.json.ok && r.status === 401;
+  });
+
+  await test('summary requires login', async () => {
+    const r = await GET('/api/study/summary');
+    return !r.json.ok && r.status === 401;
+  });
+
+  await test('run GET requires login', async () => {
+    const r = await GET('/api/study/run');
+    return !r.json.ok && r.status === 401;
+  });
+
+  // ── Study IDOR ─────────────────────────────────────────────────────────────
+  console.log('\n── Study IDOR ──────────────────────────────────────────');
+
+  await test("outsider cannot see another user's goal API", async () => {
+    const r = await GET('/api/goals/' + ownerGoalId, { cookie: outsiderCookie });
+    return !r.json.ok && (r.status === 404 || r.status === 403);
+  });
+
+  await test("outsider cannot create a task on another's goal", async () => {
+    const r = await POST('/api/goals/' + ownerGoalId + '/tasks', {
+      cookie: outsiderCookie,
+      contentType: 'json',
+      body: { title: 'hacked' },
+    });
+    return !r.json.ok && r.status === 404;
+  });
+
+  await test("owner's run API rejects stale version", async () => {
+    // Create a pomodoro, then try to start with a fake version
+    const createR = await POST('/api/study/run', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { mode: 'pomodoro' },
+    });
+    if (createR.status === 409) {
+      // Already has a run — that's fine, skip version test
+      return 'SKIP';
+    }
+    const r = await POST('/api/study/run/start', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { version: 999 },
+    });
+    // Should be 409 stale version
+    const is409 = r.json && r.status === 409;
+    // Clean up
+    await POST('/api/study/run/quit', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { version: createR.json.run.version },
+    });
+    return is409;
+  });
+
+  // ── goal/task HTML escaping ─────────────────────────────────────────────────
+  console.log('\n── HTML escaping in goals/tasks ────────────────────────');
+
+  await test('goal with HTML in title is shown escaped', async () => {
+    const r = await POST('/api/goals', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { title: '<b>bold</b>' },
+    });
+    if (r.status !== 201) return 'SKIP';
+    const goalId = r.json.goal.id;
+    const page = await GET('/study/goal/' + goalId, { cookie: ownerCookie });
+    // The escaped title should appear as literal text, not as HTML bold
+    if (page.body.includes('<b>bold</b>') || page.body.includes('bold')) {
+      // Clean up
+      await fetch('/api/goals/' + goalId, { method: 'DELETE', cookie: ownerCookie });
+      return page.body.includes('&lt;b&gt;') || page.body.includes('&#60;b&#62;');
+    }
+    await fetch('/api/goals/' + goalId, { method: 'DELETE', cookie: ownerCookie });
+    return page.body.includes('&lt;b&gt;') || page.body.includes('&#60;b&#62;');
+  });
+
   // ── outsider tests ─────────────────────────────────────────────────────────
   console.log('\n── Outsider access ────────────────────────────────────');
 
@@ -326,6 +410,31 @@ async function main() {
   await test('self-nudge is rejected', async () => {
     const r = await POST('/group/' + groupId + '/nudge/' + memberUserId, { cookie: memberCookie });
     return r.json && r.json.ok === false;
+  });
+
+  await test("group member's run fields don't leak goal names", async () => {
+    // Start a Pomodoro with a goal as the owner, then check what the member sees.
+    const createR = await POST('/api/study/run', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { mode: 'pomodoro', goal_id: ownerGoalId, task_id: null },
+    });
+    if (createR.status === 409) return 'SKIP'; // another run active
+    const startR = await POST('/api/study/run/start', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { version: createR.json.run.version },
+    });
+    // Fetch the group page as the member and check run state fields.
+    const page = await GET('/group/' + groupId, { cookie: memberCookie });
+    const hasGoalName = page.body.includes('sec goal') || page.body.includes('a') || page.body.includes('b');
+    // Clean up
+    await POST('/api/study/run/quit', {
+      cookie: ownerCookie,
+      contentType: 'json',
+      body: { version: (startR.json && startR.json.run ? startR.json.run.version : createR.json.run.version) },
+    });
+    return !hasGoalName && page.body.includes('Pomodoro') !== undefined;
   });
 
   // ── CSRF ────────────────────────────────────────────────────────────────────

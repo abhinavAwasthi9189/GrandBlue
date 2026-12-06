@@ -121,6 +121,18 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
   </div>
 </div>
 
+<!-- Phase-end on-screen alert -->
+<div class="phase-alert" id="phase-alert" style="display:none">
+  <div class="phase-alert-text" id="phase-alert-text"></div>
+  <button class="btn btn-sm btn-secondary" id="phase-alert-close" type="button" style="flex-shrink:0">OK</button>
+</div>
+
+<!-- Notification hint (shown on Pomodoro when push is available but not allowed) -->
+<div class="notif-hint" id="notif-hint" style="display:none">
+  <span class="notif-hint-text">Turn on notifications to get alerts when a phase ends.</span>
+  <button class="btn btn-sm btn-primary" id="notif-hint-btn" type="button">Turn on notifications</button>
+</div>
+
 <!-- Goal complete celebration -->
 <div class="celebration-overlay" id="celebration" style="display:none">
   <div class="celebration-card">
@@ -160,6 +172,8 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
   var overdueSince = 0;
   var retryTimer = null;
   var endedHandled = false;
+  // Track previous state to detect phase transitions for alerts.
+  var prevPhaseKey = '';
 
   var els = {};
   ['run-screen','run-back','quit-btn','work-box','goal-name','task-name','tasks-left-count',
@@ -168,7 +182,8 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
    'tasks-sheet-list','settings-sheet','settings-steppers','settings-save','settings-error',
    'mute-alerts','quit-dialog','quit-confirm','quit-keep','summary','summary-emoji',
    'summary-title','summary-meta','summary-back','celebration','celebration-goal',
-   'celebration-meta','celebration-back'].forEach(function(id) {
+   'celebration-meta','celebration-back','phase-alert','phase-alert-text','phase-alert-close',
+   'notif-hint','notif-hint-btn'].forEach(function(id) {
     els[id] = document.getElementById(id);
   });
 
@@ -345,6 +360,7 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
   function stopRetry() { if (retryTimer) { clearInterval(retryTimer); retryTimer = null; } }
 
   function refresh() {
+    var oldKey = phaseKey(run);
     return fetch('/api/study/run', { headers: { 'Accept': 'application/json' } })
       .then(function(r) { return r.json(); })
       .then(function(d) {
@@ -360,7 +376,10 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
         } else {
           run = null;
         }
+        prevPhaseKey = oldKey;
         render();
+        onAfterRefresh();
+        checkNotifHint();
       })
       .catch(function() { setConnected(false); scheduleRetry(); });
   }
@@ -509,6 +528,90 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
   function syncWakeLock() {
     if (run && run.status === 'running' && document.visibilityState === 'visible') requestWakeLock();
     else releaseWakeLock();
+  }
+
+  // ── audio / vibration / alerts ──────────────────────────────────────────────
+  var audioCtx = null;
+  function getAudioCtx() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    return audioCtx;
+  }
+
+  function playChime() {
+    if (settings.mute_alerts) return;
+    try {
+      var ctx = getAudioCtx();
+      if (ctx.state === 'suspended') ctx.resume();
+      // A short pleasant two-tone chime
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.setValueAtTime(880, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.3, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.35);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.35);
+    } catch (e) { /* audio not available, silent fallback */ }
+  }
+
+  function vibrateDevice() {
+    if (settings.mute_alerts) return;
+    if ('vibrate' in navigator) {
+      try { navigator.vibrate([100, 80, 100]); } catch (e) {}
+    }
+  }
+
+  function showPhaseAlert(text) {
+    els['phase-alert-text'].textContent = text;
+    els['phase-alert'].style.display = 'flex';
+    // Auto-dismiss after 5 s
+    if (window._phaseAlertTimer) clearTimeout(window._phaseAlertTimer);
+    window._phaseAlertTimer = setTimeout(function() {
+      els['phase-alert'].style.display = 'none';
+    }, 5000);
+  }
+
+  function phaseKey(run) {
+    if (!run) return '';
+    return run.id + ':' + run.phase + ':' + run.status + ':' + (run.phase_ends_ms || '');
+  }
+
+  // Called after each refresh() where the run changed. Detects a Pomodoro phase
+  // that just ended and fires alerts.
+  function onAfterRefresh() {
+    if (!run || run.mode === 'marathon' || settings.mute_alerts) return;
+    if (run.status === 'waiting' || run.status === 'ended') {
+      // Only alert if the previous state was running (a phase just ended).
+      if (prevPhaseKey && prevPhaseKey.indexOf(':running:') > 0) {
+        var text;
+        if (run.end_reason === 'sessions_done') text = 'All sessions done. Nice work.';
+        else if (run.phase === 'focus' || run.phase === 'short_break' || run.phase === 'long_break') {
+          if (run.phase === 'focus') text = 'Focus session done. Time for a break.';
+          else text = 'Break over. Ready for the next session?';
+        }
+        if (text) {
+          showPhaseAlert(text);
+          playChime();
+          vibrateDevice();
+        }
+      }
+    }
+  }
+
+  // ── notification hint ───────────────────────────────────────────────────────
+  function checkNotifHint() {
+    var hint = els['notif-hint'];
+    if (!hint) return;
+    if (run && run.mode === 'pomodoro' && run.status !== 'ended' && 'Notification' in window && Notification.permission === 'default' && 'serviceWorker' in navigator) {
+      // Only show when VAPID is configured (we check by seeing if subscribe exists)
+      fetch('/push/status').then(function(r) { return r.json(); }).then(function(s) {
+        if (s && s.vapidConfigured) hint.style.display = 'flex';
+      }).catch(function() {});
+    } else {
+      hint.style.display = 'none';
+    }
   }
 
   // ── sheets ─────────────────────────────────────────────────────────────────
@@ -671,6 +774,24 @@ var PHASE_NAMES = { focus: 'Focus', short_break: 'Short break', long_break: 'Lon
   els['summary-back'].addEventListener('click', function() { window.location.href = '/study'; });
   els['celebration-back'].addEventListener('click', function() { window.location.href = '/study'; });
   els['settings-save'].addEventListener('click', saveSettings);
+
+  // ── phase alert wiring ─────────────────────────────────────────────────────
+  els['phase-alert-close'].addEventListener('click', function() {
+    els['phase-alert'].style.display = 'none';
+    if (window._phaseAlertTimer) clearTimeout(window._phaseAlertTimer);
+  });
+
+  // ── notification hint wiring ───────────────────────────────────────────────
+  els['notif-hint-btn'].addEventListener('click', function() {
+    if (!('Notification' in window)) return;
+    Notification.requestPermission().then(function(perm) {
+      if (perm === 'granted') {
+        els['notif-hint'].style.display = 'none';
+        // The page reloads later; for now just hide the hint.
+      }
+    });
+  });
+  checkNotifHint();
 
   // ── tick loop, visibility, polling ─────────────────────────────────────────
   function tick() {

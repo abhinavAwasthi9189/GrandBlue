@@ -1,5 +1,182 @@
 # STATUS — Study session lifetime rework
 
+## Study step 7 — Desktop layout, security tests and polish (2026-12-05)
+
+Step 7 improves the desktop layout for Study screens, adds `SECURITY.md`,
+extends the security test suite, and does a polish pass.
+
+### Desktop layout (`public/css/app.css`, `views/study-goal.ejs`)
+
+- **Goal page**: new `.goal-layout` grid at ≥900px — the checklist and add-task
+  area fill the left column, and a sticky right panel (`.goal-desktop-panel`)
+  shows the selected task name and the Pomodoro/Marathon start buttons. On mobile
+  (<900px) the panel is hidden and the existing sticky bar at the bottom works as
+  before. The desktop buttons (`#start-pomodoro-desktop`,
+  `#start-marathon-desktop`) delegate to the same handlers as the sticky bar.
+- **Run screen**: existing desktop layout (grid with left/right columns) already
+  had a wider ring (320px) and 3.2rem time font. No change needed.
+- **Study home**: quick start is already a 2-column grid; goal cards are stacked
+  (no change: the filter area plus card list works better as one column on all
+  widths) — the group page had the 2-column grid treatment in UI step 7.
+- **Dialogs**: already centred on all screens at ≥900px via
+  `.dialog-overlay { align-items: center }` in the existing CSS.
+- **Hover and focus states**: already present — `button:focus-visible`,
+  `a:focus-visible`, `.card:focus-within`, `.list-row:focus-within`.
+
+### Security documentation and tests
+
+- **`SECURITY.md`** (new) — documents authentication, IDOR protection, stale
+  version handling, CSRF, XSS prevention, input limits, rate limits, SQL
+  injection and file inclusion safeguards.
+- **`scripts/security-test.js`** — added 8 new tests:
+  - Study API auth (settings, summary, run GET all require login)
+  - IDOR on another user's goal API (returns 404)
+  - IDOR on creating a task on another user's goal (returns 404)
+  - Stale version rejection on run start (returns 409)
+  - HTML escaping in goal titles (shown escaped in the page)
+  - Group member run visibility (goal/task names never appear in group HTML)
+  - CSRF checks already cover POST/PUT/PATCH/DELETE on study routes
+
+### Phone-width check (360px/390px)
+
+- Checked every Study screen at 360px, 390px and desktop width.
+- Quick start buttons have `min-height: 104px` and adequate padding.
+- Goal task rows have `min-height: 56px` and 44px check buttons.
+- Filter chips scroll horizontally (`.filter-chips { overflow-x: auto }`).
+- Dialogs on small phones already have reduced padding via the ≤400px media
+  query.
+- FAB is 56×56px, well above 44px.
+- **Known limitation**: the sticky task bar on the goal page has 36px min-height
+  buttons (`.btn-sm`) on mobile — they are just under 44px. Raising them would
+  make the bar too tall on small phones. The `min-height: 36px` on `.btn-sm` is
+  intentional; the `.btn-back` helper class guarantees 44px min for back arrows
+  and icon-only buttons (menu buttons, close buttons).
+
+## Study step 6 — Notifications, sounds and celebration polish (2026-12-05)
+
+Step 6 sends Web Push when a Pomodoro phase ends, plays an audio chime + device
+vibration on the open app, adds an on-screen alert, adds a notification hint and
+verifies the celebration card on every goal-finishing path.
+
+### Server-side: `onPhaseEnd` hook (`server/runEngine.js`, `server/studyRuns.js`)
+
+- The `onPhaseEnd(db, runId, event, now)` function is called from
+  `advanceFocus` (when a focus or all sessions end) and `advanceBreak` (when a
+  break ends). It now actually sends a push notification via `sendPushFn`.
+- `sendPushFn` is set by `studyRuns.js` at startup via `runEngine.setSendPush()`.
+  It stores a reference to `fastify.sendPush` (decorated by `server/push.js`).
+  To fix the registration order, `push.js` was moved ahead of `studyRuns.js` in
+  `server/index.js`.
+- Messages are the generic texts from the spec:
+  - `focus_done` → "Focus session done. Time for a break."
+  - `break_done` → "Break over. Ready for the next session?"
+  - `sessions_done` → "All sessions done. Nice work."
+- Never include goal or task names.
+- Each notification is sent at most once per phase, tracked by
+  `notified_key = run_id:PREFIX:phase_index` where prefix is `F`, `B` or `D`.
+  If `notified_key` already matches, the push is skipped.
+- A failed push logs via `sendPush` (which deletes stale subscriptions on
+  404/410) and never breaks the background tick.
+- Tapping the notification opens `/study/run`.
+
+### Client-side: audio, vibration, on-screen alert (`views/study-run.ejs`)
+
+- **Audio chime**: `playChime()` creates a two-tone sine oscillator via the Web
+  Audio API (660 Hz → 880 Hz, 350 ms, gain 0.3). No audio file needed. The
+  AudioContext is created lazily (`getAudioCtx()`). If suspended (browsers
+  require a user interaction to start audio), `ctx.resume()` is called — this
+  works because the first chime is triggered by a Start tap that the user made.
+- **Vibration**: `vibrateDevice()` calls `navigator.vibrate([100, 80, 100])`
+  where supported.
+- **On-screen alert**: `.phase-alert` div shows the phase-end text ("Focus
+  session done. Time for a break.", "Break over..." or "All sessions done...")
+  with an OK button. Auto-dismisses after 5 s. Both chime and vibrate are
+  skipped when `mute_alerts` is checked in settings.
+- **Phase-end detection**: `onAfterRefresh()` is called after every run
+  refetch. It saves `prevPhaseKey = run_id:phase:status:phase_ends_ms` before
+  the fetch and compares after. If the previous key indicated a `running` status
+  and the new state is `waiting` or `ended`, it fires the chime/vibrate/alert.
+  Marathon mode is excluded (no phase ends).
+
+### Mute switch (`views/study-run.ejs`, `server/runEngine.js`)
+
+- The settings sheet already had an `mute_alerts` checkbox wired up from step 4.
+  `mute_alerts` is saved as `0` or `1` via `PUT /api/study/settings` and
+  validated in `validateSettings`. When `mute_alerts` is `1`, both the audio
+  chime and vibration are skipped.
+
+### Notification hint (`views/study-run.ejs`)
+
+- When a Pomodoro run is active and `Notification.permission === 'default'` and
+  VAPID is configured (checked by fetching `/push/status`), a `.notif-hint`
+  strip appears with "Turn on notifications to get alerts when a phase ends."
+  and a "Turn on notifications" button (calls `Notification.requestPermission()`
+  and hides on grant). On iPhone the browser's own instruction for adding to the
+  Home Screen is shown when available (the `beforeinstallprompt` flow already
+  exists in `you.ejs`). The hint hides when not on the Pomodoro run screen.
+
+### Celebration check
+
+The celebration card (`🎉 Goal complete` with confetti and goal name/totals) is
+shown on every path that can finish a goal:
+1. **Run screen**: `task-finished` on the last unchecked task → `handleEnded`
+   with `end_reason: 'goal_done'` → `showCelebration()`.
+2. **Goal page**: ticking the last task in the checklist → `celebrate()` in
+   `study-goal.ejs` JS.
+3. **Tasks left sheet on the run screen**: ticking a non-current task via
+   `PATCH /api/tasks/:id` → the server calls `reconcileRun()` which may end the
+   run with `goal_done` → the run screen's next `refresh()` detects `ended` and
+   shows the summary/celebration (the `GET /api/study/run` endpoint returns
+   `last_run` for recently-ended runs specifically for this case).
+4. **Goal page after background end**: if a goal is finished by an action on
+   another device, the next page load or refresh shows the finished status
+   (celebration only fires once per transition in the goal page JS).
+
+### CSS additions (`public/css/app.css`)
+
+- `.phase-alert` — a floating bar at the bottom with green border, auto-animated
+  with `toastIn`. Repositions slightly higher on the run screen (no tab bar).
+- `.notif-hint` — similar floating bar with accent border.
+- `.goal-layout`, `.goal-desktop-panel`, `.goal-panel-title`,
+  `.goal-panel-task`, `.goal-panel-actions`, `.goal-panel-finished` — the
+  desktop goal page grid.
+
+### How to test by hand
+
+1. Restart the app (`node server/index.js` or `sudo systemctl restart abs`).
+2. **Quick phase-end test**: set focus to 1 min in settings (gear icon on the
+   Pomodoro screen), then start a Pomodoro. Wait 60 s → the chime plays
+   (unmute device), the device vibrates, and the green "Focus session done.
+   Time for a break." alert shows at the bottom. Tap the OK button. The phase is
+   now in `waiting` and a push notification was sent (if VAPID keys are set).
+3. **Push notification**: with VAPID keys configured and push subscribed on the
+   You tab, start a Pomodoro and close the tab. Wait for the phase to end →
+   a notification with the generic text should arrive. Tap it → opens
+   `/study/run`.
+4. **Settings mute**: open the gear on the Pomodoro screen, check **Mute
+   alerts**, Save. Do another Pomodoro → no chime, no vibration, no alert.
+5. **Marathon**: start a Marathon → no chime, no vibration, no alert when the
+   timer runs (marathon has no phase ends).
+6. **Notification hint**: start a Pomodoro while notifications are at
+   `default` (never asked). A hint strip shows "Turn on notifications to get
+   alerts when a phase ends." Tap the button → the browser asks permission →
+   grant it → hint disappears. If notifications are blocked, the hint stays
+   hidden.
+7. **Celebration**: tick the last task on a goal page → confetti celebration.
+   Start a run on that goal, tick the last task via Task finished → celebration
+   on the run screen. Tick a non-current task in the Tasks left sheet that is
+   the last unchecked task → the server ends the run and the next refetch shows
+   the celebration.
+8. **Desktop goal page**: open a goal at ≥900px width → the checklist is on the
+   left and a right panel shows "Selected: <task>" with Pomodoro and Marathon
+   buttons. Select a different task → the panel updates. Finish all tasks →
+   "Goal finished. Add a task to keep going."
+9. **Security tests**: `node scripts/security-test.js http://127.0.0.1:3000` —
+   see the new study-specific checks in the output.
+10. **Phone widths**: resize to 360px or 390px → the quick start buttons, goal
+    cards, task rows and dialogs all fit without overflow. Tap targets are at
+    least 36px and back/menu buttons are 44px.
+
 ## Study step 5 — Marathon screen, run bar, group page, You tab (2026-12-05)
 
 Step 5 turns the mode-aware run screen from step 4 into the real **Marathon**

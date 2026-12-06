@@ -47,6 +47,10 @@ function readVersion(body) {
 module.exports = async function (fastify, opts) {
   const db = fastify.db;
 
+  // Register the push notification function so the run engine can send phase-end
+  // notifications. The sendPush decorator is added by server/push.js.
+  runEngine.setSendPush(typeof fastify.sendPush === 'function' ? fastify.sendPush : null);
+
   // Tell the user's group WebSockets and the user's own WebSockets that the run
   // changed.
   function afterChange(userId) {
