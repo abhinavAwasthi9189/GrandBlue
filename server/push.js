@@ -42,30 +42,60 @@ function requireAuth(req, reply) {
   return true;
 }
 
-async function sendPush(db, userId, title, body, url) {
-  if (!VAPID_CFG) return;
+// The single function that sends push notifications. Every push — nudge,
+// phase_end, test, invite — routes through here. Returns an array of
+// per-subscription results and logs every attempt (user id, type, status,
+// reason; never full endpoints or keys).
+async function sendPush(db, log, userId, title, body, url, type) {
+  if (!VAPID_CFG) {
+    log.warn('push user=%d type=%s VAPID not configured - push disabled', userId, type);
+    return [];
+  }
   const subs = db.prepare(
-    'SELECT endpoint, keys_json FROM push_subscriptions WHERE user_id = ?'
+    'SELECT id, endpoint, keys_json FROM push_subscriptions WHERE user_id = ?'
   ).all(userId);
+
+  if (subs.length === 0) {
+    log.info('push user=%d type=%s subs=0', userId, type);
+    return [];
+  }
+
   const payload = JSON.stringify({ title, body, icon: '/icon.svg', data: { url } });
+  const results = [];
+
   for (const sub of subs) {
+    const result = { id: sub.id, host: '', status: 0, error: null };
     try {
-      await webpush.sendNotification({
+      const epUrl = new URL(sub.endpoint);
+      result.host = epUrl.hostname;
+      const response = await webpush.sendNotification({
         endpoint: sub.endpoint,
         keys: JSON.parse(sub.keys_json),
       }, payload);
+      result.status = (response && (response.statusCode || response.status)) || 201;
+      log.info('push user=%d type=%s status=%d host=%s', userId, type, result.status, epUrl.hostname);
     } catch (err) {
-      if (err.statusCode === 404 || err.statusCode === 410) {
+      const status = err.statusCode || 0;
+      const reason = (err.body || err.message || String(err)).slice(0, 200);
+      result.status = status;
+      result.error = reason;
+      log.warn('push user=%d type=%s status=%d reason=%s', userId, type, status, reason);
+      if (status === 404 || status === 410) {
         db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(sub.endpoint);
+        log.info('push user=%d type=%s status=%d - deleted stale sub', userId, type, status);
       }
     }
+    results.push(result);
   }
+  return results;
 }
 
 module.exports = async function (fastify, opts) {
   const db = fastify.db;
 
-  fastify.decorate('sendPush', (userId, title, body, url) => sendPush(db, userId, title, body, url));
+  fastify.decorate('sendPush', (userId, title, body, url, type) =>
+    sendPush(db, fastify.log, userId, title, body, url, type || 'other')
+  );
 
   if (VAPID_CFG) {
     fastify.log.info('VAPID keys present; public key starts with: %s', VAPID_PUBLIC_KEY.slice(0, 6));
@@ -82,41 +112,8 @@ module.exports = async function (fastify, opts) {
     if (!requireAuth(req, reply)) return;
     { const r = testPushRL(req, reply); if (r !== true) return r; }
 
-    const subs = db.prepare(
-      'SELECT id, endpoint, keys_json FROM push_subscriptions WHERE user_id = ?'
-    ).all(req.session.userId);
-
-    if (subs.length === 0) {
-      return reply.send({ ok: true, results: [] });
-    }
-
-    const payload = JSON.stringify({
-      title: 'GrandBlue Test',
-      body: 'GrandBlue Test',
-      icon: '/icon.svg',
-      data: { url: '/' },
-    });
-
-    const results = [];
-    for (const sub of subs) {
-      const result = { id: sub.id, host: '', status: 0, error: null };
-      try {
-        const url = new URL(sub.endpoint);
-        result.host = url.hostname;
-        await webpush.sendNotification({
-          endpoint: sub.endpoint,
-          keys: JSON.parse(sub.keys_json),
-        }, payload);
-        result.status = 201;
-      } catch (err) {
-        result.status = err.statusCode || 0;
-        result.error = err.body || err.message || String(err);
-        if (err.statusCode === 404 || err.statusCode === 410) {
-          db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(sub.endpoint);
-        }
-      }
-      results.push(result);
-    }
+    const results = await sendPush(db, fastify.log, req.session.userId,
+      'GrandBlue Test', 'Test notification', '/', 'test');
     return reply.send({ ok: true, results });
   });
 
@@ -200,56 +197,21 @@ module.exports = async function (fastify, opts) {
       });
     }
 
-    if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
-      const subs = db.prepare(
-        'SELECT endpoint, keys_json FROM push_subscriptions WHERE user_id = ?'
-      ).all(targetId);
+    const senderName = req.session.username || 'Someone';
+    const nudgeType = req.body && req.body.type === 'leetwars' ? 'leetwars' : 'study';
+    const body = nudgeType === 'leetwars'
+      ? senderName + ' says its time for another Leetcode problem!!'
+      : senderName + ' calling you to study. Tap to join the session.';
 
-      const targetUsername = db.prepare('SELECT username FROM users WHERE id = ?').get(targetId);
-      const targetName = targetUsername ? targetUsername.username : String(targetId);
+    const targetUsername = db.prepare('SELECT username FROM users WHERE id = ?').get(targetId);
+    const targetName = targetUsername ? targetUsername.username : String(targetId);
 
-      fastify.log.info('nudge sender=%d target=%d subs=%d', senderId, targetId, subs.length);
+    fastify.log.info('nudge sender=%d target=%d', senderId, targetId);
 
-      if (subs.length === 0) {
-        fastify.log.warn('nudge: target %d has zero subscriptions', targetId);
-        return reply.send({ ok: true, noPush: true, targetName });
-      }
-
-      const senderName = req.session.username || 'Someone';
-      const nudgeType = req.body && req.body.type === 'leetwars' ? 'leetwars' : 'study';
-      const body = nudgeType === 'leetwars'
-        ? senderName + ' says its time for another Leetcode problem!!'
-        : senderName + ' calling you to study. Tap to join the session.';
-
-      const payload = JSON.stringify({
-        title: 'GrandBlue',
-        body,
-        icon: '/icon.svg',
-        data: { url: '/group/' + groupId },
-      });
-
-      for (const sub of subs) {
-        try {
-          await webpush.sendNotification({
-            endpoint: sub.endpoint,
-            keys: JSON.parse(sub.keys_json),
-          }, payload);
-          fastify.log.info('nudge send to %s ok', sub.endpoint.slice(0, 40));
-        } catch (err) {
-          fastify.log.warn(
-            'nudge send to %s status=%s body=%s',
-            sub.endpoint.slice(0, 40),
-            err.statusCode || '?',
-            err.body || err.message || ''
-          );
-          if (err.statusCode === 404 || err.statusCode === 410) {
-            db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(sub.endpoint);
-            fastify.log.info('deleted stale subscription for %s', sub.endpoint.slice(0, 40));
-          }
-        }
-      }
+    const results = await sendPush(db, fastify.log, targetId, 'GrandBlue', body, '/group/' + groupId, 'nudge');
+    if (results.length === 0) {
+      return reply.send({ ok: true, noPush: true, targetName });
     }
-
     return reply.send({ ok: true });
   });
 };

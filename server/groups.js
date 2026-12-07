@@ -177,7 +177,7 @@ module.exports = async function (fastify, opts) {
     const inviterName = req.session.username || 'Someone';
     const groupName = fastify.db.prepare('SELECT name FROM groups WHERE id = ?').get(req.params.id);
     if (typeof fastify.sendPush === 'function') {
-      fastify.sendPush(target.id, 'GrandBlue', inviterName + ' invited you to join "' + (groupName && groupName.name) + '"', '/group/' + req.params.id);
+      fastify.sendPush(target.id, 'GrandBlue', inviterName + ' invited you to join "' + (groupName && groupName.name) + '"', '/group/' + req.params.id, 'invite');
     }
 
     return reply.redirect('/group/' + req.params.id);
@@ -238,12 +238,12 @@ module.exports = async function (fastify, opts) {
     return { success: 'Join request sent! Waiting for admin approval.', group_id: invite.group_id };
   }
 
-  function notifyGroupAdmins(groupId, title, body, url) {
+  function notifyGroupAdmins(groupId, title, body, url, type) {
     const admins = fastify.db.prepare(
       "SELECT user_id FROM memberships WHERE group_id = ? AND role = 'admin' AND status = 'active'"
     ).all(groupId);
     for (const a of admins) {
-      if (typeof fastify.sendPush === 'function') fastify.sendPush(a.user_id, title, body, url);
+      if (typeof fastify.sendPush === 'function') fastify.sendPush(a.user_id, title, body, url, type);
     }
   }
 
@@ -253,7 +253,7 @@ module.exports = async function (fastify, opts) {
     const result = joinByCode(fastify.db, code, req.session.userId);
     if (result.redirect) return reply.redirect(result.redirect);
     if (result.error) return reply.view('join', { session: req.session, error: result.error });
-    notifyGroupAdmins(result.group_id, 'GrandBlue', req.session.username + ' wants to join your group', '/group/' + result.group_id);
+    notifyGroupAdmins(result.group_id, 'GrandBlue', req.session.username + ' wants to join your group', '/group/' + result.group_id, 'join_request');
     return reply.view('join', { session: req.session, success: result.success, group_id: result.group_id });
   });
 
@@ -261,7 +261,7 @@ module.exports = async function (fastify, opts) {
     const result = joinByCode(fastify.db, req.params.code, req.session.userId);
     if (result.redirect) return reply.redirect(result.redirect);
     if (result.error) return reply.view('join', { session: req.session, error: result.error });
-    notifyGroupAdmins(result.group_id, 'GrandBlue', req.session.username + ' wants to join your group', '/group/' + result.group_id);
+    notifyGroupAdmins(result.group_id, 'GrandBlue', req.session.username + ' wants to join your group', '/group/' + result.group_id, 'join_request');
     return reply.view('join', { session: req.session, success: result.success, group_id: result.group_id });
   });
 
@@ -299,7 +299,7 @@ module.exports = async function (fastify, opts) {
 
     const groupName = fastify.db.prepare('SELECT name FROM groups WHERE id = ?').get(req.params.id);
     if (typeof fastify.sendPush === 'function') {
-      fastify.sendPush(parseInt(req.params.userId), 'GrandBlue', 'You were accepted into "' + (groupName && groupName.name) + '"!', '/group/' + req.params.id);
+      fastify.sendPush(parseInt(req.params.userId), 'GrandBlue', 'You were accepted into "' + (groupName && groupName.name) + '"!', '/group/' + req.params.id, 'accepted');
     }
 
     return reply.redirect('/group/' + req.params.id);
@@ -347,7 +347,7 @@ module.exports = async function (fastify, opts) {
 
     const groupName = fastify.db.prepare('SELECT name FROM groups WHERE id = ?').get(req.params.groupId);
     if (typeof fastify.sendPush === 'function') {
-      notifyGroupAdmins(parseInt(req.params.groupId), 'GrandBlue', req.session.username + ' accepted your invite to "' + (groupName && groupName.name) + '"', '/group/' + req.params.groupId);
+      notifyGroupAdmins(parseInt(req.params.groupId), 'GrandBlue', req.session.username + ' accepted your invite to "' + (groupName && groupName.name) + '"', '/group/' + req.params.groupId, 'accepted');
     }
 
     return reply.redirect('/group/' + req.params.groupId);

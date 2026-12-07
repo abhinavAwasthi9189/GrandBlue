@@ -672,7 +672,7 @@ function onPhaseEnd(db, runId, event, now) {
   if (run.notified_key === expectedKey) return; // already sent
 
   if (sendPushFn && notif) {
-    try { sendPushFn(run.user_id, notif.title, notif.body, '/study/run'); }
+    try { sendPushFn(run.user_id, notif.title, notif.body, '/study/run', 'phase_end'); }
     catch (_) { /* log is the caller's responsibility */ }
   }
   db.prepare('UPDATE study_runs SET notified_key = ? WHERE id = ?').run(expectedKey, runId);

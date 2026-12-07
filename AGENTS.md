@@ -1,5 +1,9 @@
 # abs — codebase map
 
+## Status
+
+Push notifications are routed through a single `sendPush` function (`server/push.js`). Every push attempt is logged: `push user=<id> type=<type> status=<code> host=<host>` (info) or `reason=<text>` (warn). Types: `nudge`, `phase_end`, `test`, `invite`, `join_request`, `accepted`, `other`. The debug page at `/push-debug` shows live diagnostics and a test button that sends a real push and reports per-device host, status, and error.
+
 Server-rendered study tracker. Node + Fastify 5, SQLite via `better-sqlite3` (WAL, foreign keys ON), EJS views, `ws` for live group state, `web-push`, `argon2`. No build step: plain CSS + vanilla JS inside EJS.
 
 ## Conventions
@@ -28,7 +32,7 @@ Server-rendered study tracker. Node + Fastify 5, SQLite via `better-sqlite3` (WA
 | `server/history.js` | `/group/:id/history`, 10 weeks/page, newest first. | `formatWeekLabel` | `db.js`, `studyState.js` |
 | `server/stats.js` | `/api/me/stats`: today, week, streak, best week, last 8 weeks, last 7 days, LeetCode XP. | `getTodayTotal`, `getStreak`, `getBestWeek`, `getLast8Weeks`, `getLast7Days` | `db.js` |
 | `server/leetwars.js` | LeetCode GraphQL polling (20 min) into `solved_problems`; XP Easy 10 / Medium 25 / Hard 50; leaderboard, daily chart, recent solves. | `pollUser`, `startPoller`, `getDailyLeetwars`, `getLeaderboard` | `db.js`, `rateLimit.js` |
-| `server/push.js` | Web Push subscribe/unsubscribe/test + `sendPush` helper. Restricted to known push hosts. VAPID no-ops when keys missing. | `sendPush`, `requireAuth`, `isAllowedPushEndpoint`. Decorates `fastify.sendPush`. | `db.js` |
+| `server/push.js` | Web Push subscribe/unsubscribe/test + unified `sendPush` (routes nudge, phase_end, test, invite all through it). Restricted to known push hosts. VAPID no-ops when keys missing. Logs every push: user id, type, status, reason (never endpoints/keys). | `sendPush`, `requireAuth`, `isAllowedPushEndpoint`. Decorates `fastify.sendPush`. Deleted stale subs on 404/410. | `db.js`, `studyState.js`, `rateLimit.js` |
 | `server/live.js` | Shared WebSocket connection registry and fan-out (broadcast to group, user, or user run). Moved out of `study.js` for plugin encapsulation. | `addConnection`, `removeConnection`, `broadcast`, `broadcastUser`, `broadcastUserRun` | WebSocket connections |
 | `server/rateLimit.js` | In-memory per-IP fixed-window limiter. Option for JSON error responses. | `module.exports` (factory) | Any route plugin |
 | `server/colors.js` | 15 group member colours, first-free-index assignment. | `assignColorIndex`, `GROUP_COLORS` | `groups.js`, `study.js` |
