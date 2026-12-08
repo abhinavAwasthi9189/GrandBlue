@@ -67,4 +67,14 @@ function broadcastUserRun(db, userId) {
   }
 }
 
-module.exports = { connections, addConnection, removeConnection, broadcast, broadcastUser, broadcastUserRun };
+// Check if a user has any open WebSocket connection (app is visible).
+function userHasConnections(userId) {
+  for (const set of connections.values()) {
+    for (const ws of set) {
+      if (ws.userId === userId) return true;
+    }
+  }
+  return false;
+}
+
+module.exports = { connections, addConnection, removeConnection, broadcast, broadcastUser, broadcastUserRun, userHasConnections };

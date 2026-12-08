@@ -4,6 +4,20 @@
 
 Push notifications are routed through a single `sendPush` function (`server/push.js`). Every push attempt is logged: `push user=<id> type=<type> status=<code> host=<host>` (info) or `reason=<text>` (warn). Types: `nudge`, `phase_end`, `test`, `invite`, `join_request`, `accepted`, `other`. The debug page at `/push-debug` shows live diagnostics, an immediate test button, and a 1-minute delayed test (server-side `setTimeout`, results fetched via `/api/push/test-result/:token`).
 
+**Browser-side push audit (Dec 2026):**
+- `sw.js` push handler: FIXED — added `badge: '/icon.svg'`, `tag: 'grandblue'`, `renotify: true` to `showNotification` options. The handler always fires (safe for iOS).
+- `sw.js` notificationclick handler: FIXED — now focuses any existing window and navigates it to `data.url` instead of requiring an exact URL match.
+- SW lifecycle: OK — root-scope register, `skipWaiting`, `clients.claim`, `Cache-Control: no-cache` on sw.js.
+- Subscription management: OK — permission-gated, user-scoped, `pushsubscriptionchange` handled, re-sync on page load, old endpoints replaced.
+- VAPID keys: OK — browser subscribes with server's public key; server sends with matching private key.
+
+**Server-side push audit (Dec 2026):**
+- Push options: FIXED — `sendPush` now always uses `{ urgency: 'high', TTL: 3600 }` (was per-type TTL of 300 s).
+- Nudge route: FIXED — now checks per-subscription delivery success (not just count). Returns `ok: false` with error when no push arrives. No longer returns `{ ok: true, noPush: true }` for no-subs case.
+- Visible-app rule: FIXED — nudge skips system push when target has open WebSocket (app visible). In-app toast still fires.
+- `live.js` exports `userHasConnections(userId)` for visibility check.
+- Error handling: OK — all push sends are wrapped in try/catch. Server never crashes on push failure.
+
 Server-rendered study tracker. Node + Fastify 5, SQLite via `better-sqlite3` (WAL, foreign keys ON), EJS views, `ws` for live group state, `web-push`, `argon2`. No build step: plain CSS + vanilla JS inside EJS.
 
 ## Conventions

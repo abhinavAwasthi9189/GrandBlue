@@ -2,6 +2,7 @@ const webpush = require('web-push');
 const crypto = require('crypto');
 const { isActiveMember } = require('./studyState');
 const rateLimit = require('./rateLimit');
+const live = require('./live');
 
 const testPushRL = rateLimit({ max: 5, windowMs: 60_000 });
 
@@ -85,10 +86,7 @@ async function sendPush(db, log, userId, title, body, url, type) {
       result.host = epUrl.hostname;
       const pushOpts = {
         urgency: 'high',
-      };
-      // Short TTL for time-sensitive types so stale nudges don't pile up
-      if (type === 'nudge' || type === 'test' || type === 'phase_end') {
-        pushOpts.TTL = 300; // 5 minutes
+        TTL: 3600, // 1 hour — survives brief offline and delivers while screen off
       }
       const response = await webpush.sendNotification({
         endpoint: sub.endpoint,
@@ -241,7 +239,9 @@ module.exports = async function (fastify, opts) {
       'INSERT INTO nudges (from_user, to_user, group_id, created_at) VALUES (?, ?, ?, ?)'
     ).run(senderId, targetId, groupId, now);
 
-    // Real-time nudge via WebSocket
+    // Real-time nudge via WebSocket — sent to the whole group; the target
+    // user's client shows an in-app toast. No duplicate system notification
+    // when the user is visible.
     if (typeof fastify.broadcastToGroup === 'function') {
       fastify.broadcastToGroup(groupId, {
         type: 'nudge',
@@ -262,9 +262,19 @@ module.exports = async function (fastify, opts) {
 
     fastify.log.info('nudge sender=%d target=%d', senderId, targetId);
 
+    // Visible-app rule: if the target has a WebSocket open (app is visible),
+    // skip the system notification — the WS in-app alert is enough.
+    const userVisible = live.userHasConnections(targetId);
+    if (userVisible) {
+      fastify.log.info('push user=%d type=nudge skipped — app visible', targetId);
+      return reply.send({ ok: true, visible: true, targetName });
+    }
+
     const results = await sendPush(db, fastify.log, targetId, 'GrandBlue', body, '/group/' + groupId, 'nudge');
-    if (results.length === 0) {
-      return reply.send({ ok: true, noPush: true, targetName });
+    const anyDelivered = results.some(r => r.status >= 200 && r.status < 300);
+    if (!anyDelivered) {
+      const lastError = results.find(r => r.error) || { error: 'No subscriptions found' };
+      return reply.send({ ok: false, error: lastError.error, targetName });
     }
     return reply.send({ ok: true });
   });

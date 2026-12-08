@@ -36,7 +36,7 @@ self.addEventListener('push', (e) => {
   }
 
   e.waitUntil(
-    self.registration.showNotification(title, { body, icon, data })
+    self.registration.showNotification(title, { body, icon, badge: '/icon.svg', tag: 'grandblue', renotify: true, data })
   );
 });
 
@@ -46,7 +46,13 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
       for (const client of clientsList) {
-        if (client.url === url && 'focus' in client) return client.focus();
+        if ('focus' in client) {
+          client.focus();
+          if (client.url !== url && 'navigate' in client) {
+            client.navigate(url);
+          }
+          return;
+        }
       }
       if (clients.openWindow) return clients.openWindow(url);
     })
