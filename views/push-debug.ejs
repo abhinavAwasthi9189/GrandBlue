@@ -28,6 +28,7 @@
     <button class="btn btn-primary" id="btn-turn-on">Turn on notifications</button>
     <button class="btn btn-secondary" id="btn-resubscribe">Re-subscribe</button>
     <button class="btn btn-secondary" id="btn-test">Send test notification to me</button>
+    <button class="btn btn-secondary" id="btn-delayed">Send after 1 minute</button>
   </div>
 
   <div id="test-results"></div>
@@ -200,6 +201,43 @@
         testResults.innerHTML = html;
       })
       .catch(function() { testResults.innerHTML = '<p style="color:var(--danger);font-size:var(--font-sm)">Test request failed.</p>'; });
+  });
+
+  // Send after 1 minute
+  var btnDelayed = document.getElementById('btn-delayed');
+  btnDelayed.addEventListener('click', function() {
+    testResults.innerHTML = '<p style="font-size:var(--font-sm);color:var(--text-secondary)">Scheduling…</p>';
+    fetch('/api/push/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delay: 60000 }),
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (d.scheduled) {
+          var sendAt = new Date(d.sendAt);
+          var timeStr = sendAt.toLocaleTimeString();
+          testResults.innerHTML = '<p style="color:var(--warning);font-size:var(--font-sm)">Scheduled for ' + timeStr + '. Checking after 65 seconds…</p>';
+          setTimeout(function() {
+            fetch('/api/push/test-result/' + d.token)
+              .then(function(r) { return r.json(); })
+              .then(function(res) {
+                if (res.status === 'done') {
+                  var html = '<h3 style="font-size:var(--font-base);font-weight:600;margin-bottom:var(--space-sm)">Delayed test results</h3>';
+                  res.results.forEach(function(r) {
+                    var cls = r.status >= 200 && r.status < 300 ? 'ok' : 'fail';
+                    html += '<div class="sub-row"><code>#' + r.id + '</code><code class="' + cls + '">' + r.host + '</code><code class="' + cls + '">' + r.status + '</code><code class="fail">' + (r.error || '') + '</code></div>';
+                  });
+                  testResults.innerHTML = html;
+                } else {
+                  testResults.innerHTML = '<p style="color:var(--danger);font-size:var(--font-sm)">Result: ' + res.status + (res.error ? ' — ' + res.error : '') + '. Check server log.</p>';
+                }
+              })
+              .catch(function() { testResults.innerHTML = '<p style="color:var(--danger);font-size:var(--font-sm)">Failed to fetch result.</p>'; });
+          }, 65000);
+        }
+      })
+      .catch(function() { testResults.innerHTML = '<p style="color:var(--danger);font-size:var(--font-sm)">Delayed test request failed.</p>'; });
   });
 })();
 </script>

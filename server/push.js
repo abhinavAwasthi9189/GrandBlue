@@ -1,8 +1,23 @@
 const webpush = require('web-push');
+const crypto = require('crypto');
 const { isActiveMember } = require('./studyState');
 const rateLimit = require('./rateLimit');
 
 const testPushRL = rateLimit({ max: 5, windowMs: 60_000 });
+
+// In-memory store for delayed test results.
+// Token -> { status: 'pending'|'done'|'error', userId, sendAt, results?, error? }
+const pendingTests = new Map();
+
+// Clean up stale entries every 60 s.
+setInterval(() => {
+  const now = Date.now();
+  for (const [token, entry] of pendingTests) {
+    if (entry.status !== 'pending' && now - entry.sentAt > 120_000) {
+      pendingTests.delete(token);
+    }
+  }
+}, 60_000);
 
 const ALLOWED_PUSH_HOSTS = [
   'fcm.googleapis.com',
@@ -68,10 +83,17 @@ async function sendPush(db, log, userId, title, body, url, type) {
     try {
       const epUrl = new URL(sub.endpoint);
       result.host = epUrl.hostname;
+      const pushOpts = {
+        urgency: 'high',
+      };
+      // Short TTL for time-sensitive types so stale nudges don't pile up
+      if (type === 'nudge' || type === 'test' || type === 'phase_end') {
+        pushOpts.TTL = 300; // 5 minutes
+      }
       const response = await webpush.sendNotification({
         endpoint: sub.endpoint,
         keys: JSON.parse(sub.keys_json),
-      }, payload);
+      }, payload, pushOpts);
       result.status = (response && (response.statusCode || response.status)) || 201;
       log.info('push user=%d type=%s status=%d host=%s', userId, type, result.status, epUrl.hostname);
     } catch (err) {
@@ -112,9 +134,41 @@ module.exports = async function (fastify, opts) {
     if (!requireAuth(req, reply)) return;
     { const r = testPushRL(req, reply); if (r !== true) return r; }
 
+    const delay = Math.min(parseInt(req.body && req.body.delay, 10) || 0, 60_000);
+
+    if (delay > 0) {
+      const token = crypto.randomBytes(8).toString('hex');
+      const sendAt = Date.now() + delay;
+      pendingTests.set(token, { status: 'pending', userId: req.session.userId, sendAt });
+
+      setTimeout(async () => {
+        try {
+          const results = await sendPush(db, fastify.log, req.session.userId,
+            'GrandBlue Test', 'Test notification', '/', 'test');
+          pendingTests.set(token, { status: 'done', results, sentAt: Date.now() });
+        } catch (err) {
+          pendingTests.set(token, { status: 'error', error: err.message, sentAt: Date.now() });
+        }
+      }, delay);
+
+      return reply.send({ ok: true, scheduled: true, token, sendAt });
+    }
+
     const results = await sendPush(db, fastify.log, req.session.userId,
       'GrandBlue Test', 'Test notification', '/', 'test');
     return reply.send({ ok: true, results });
+  });
+
+  fastify.get('/api/push/test-result/:token', async (req, reply) => {
+    if (!requireAuth(req, reply)) return;
+    const entry = pendingTests.get(req.params.token);
+    if (!entry) {
+      return reply.send({ ok: false, status: 'expired' });
+    }
+    if (entry.userId !== req.session.userId) {
+      return reply.code(403).send({ ok: false });
+    }
+    return reply.send({ ok: true, ...entry });
   });
 
   fastify.get('/push/status', async (req, reply) => {
